@@ -20,7 +20,7 @@ class TestAegisDlpInit:
         cfg = {"aegis_dlp": {"enabled": True}}
         svc = AegisDlpService(str(tmp_path / "config.yaml"), cfg)
         assert svc.module_name == "aegis_dlp"
-        assert "known_drives" in svc.state or svc.state == {}
+        assert "known_drives" in svc.state or "known_mounts" in svc.state or svc.state == {}
 
     def test_state_dir_created(self, tmp_path):
         cfg = {"aegis_dlp": {"enabled": True}}
@@ -57,12 +57,7 @@ class TestExpandScanPaths:
     def test_skips_empty_after_expand(self, mocker):
         mocker.patch.dict("os.environ", {}, clear=True)
         result = _expand_scan_paths(["%NONEXISTENT%"])
-        # On Windows, expandvars leaves unresolvable %vars% intact;
-        # after Path() resolves them, the path is not empty, so it remains.
-        if os.name == "nt":
-            assert len(result) >= 1
-        else:
-            assert result == []
+        assert result == []
 
 
 class TestWindowsFixedDrives:

@@ -101,11 +101,24 @@ class FileLogCollector(CollectorBase):
             while len(self._processed_ids) > _MAX_PROCESSED_IDS:
                 self._processed_ids.popitem(last=False)
 
+    def _unprocessed_objects(self, objects):
+        events = []
+        seen_ids = set(self._processed_ids)
+        for obj in objects:
+            event_id = obj.get("id") or obj.get("event_id")
+            if event_id is not None:
+                event_id = str(event_id)
+                if event_id in seen_ids:
+                    continue
+                seen_ids.add(event_id)
+            events.append(obj)
+        return events
+
     def _collect_from_file(self, path, item):
         key = str(path.resolve())
         try:
             with path.open("rb") as fh:
-                st = fh.stat()
+                st = path.stat()
                 current_size = st.st_size
                 offset = int(self._offsets.get(key, 0))
                 if current_size < offset:
@@ -136,7 +149,7 @@ class FileLogCollector(CollectorBase):
                         fh.seek(offset)
                         raw = fh.read()
                         self._offsets[key] = fh.tell()
-        except Exception:
+        except OSError:
             return []
 
         if not raw:
@@ -155,7 +168,7 @@ class FileLogCollector(CollectorBase):
 
             if json_type == "json_array" and isinstance(json_data, list):
                 events = []
-                new_events = [obj for obj in json_data if not self._is_already_processed(obj)]
+                new_events = self._unprocessed_objects(json_data)
                 if len(new_events) > max_lines:
                     new_events = new_events[-max_lines:]
                 for obj in new_events:
@@ -197,7 +210,7 @@ class FileLogCollector(CollectorBase):
 
             if json_type == "jsonl" and isinstance(json_data, list):
                 events = []
-                new_events = [obj for obj in json_data if not self._is_already_processed(obj)]
+                new_events = self._unprocessed_objects(json_data)
                 if len(new_events) > max_lines:
                     new_events = new_events[-max_lines:]
                 for obj in new_events:

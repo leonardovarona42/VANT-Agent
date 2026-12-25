@@ -4,6 +4,7 @@ Microservices architecture: all requests go through NGINX gateway.
 Auth: Register with AUTH service → get token → use for all endpoints.
 """
 import argparse
+import logging
 import sys
 import time
 import threading
@@ -108,6 +109,7 @@ def run_tray_mode(config_path):
 
 
 def build_collectors(cfg, logger):
+    logger = logger or logging.getLogger("vant-agent")
     collectors = []
     collectors_cfg = cfg.get("collectors", {})
     agent_cfg = cfg.get("agent", {})

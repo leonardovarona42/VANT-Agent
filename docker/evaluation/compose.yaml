@@ -1,0 +1,32 @@
+services:
+  sample-log-source:
+    image: alpine:3.21
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /logs
+        while true; do
+          printf '{"timestamp":"%s","severity":"info","event_type":"auth","message":"sample login event"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> /logs/events.jsonl
+          sleep 2
+        done
+    volumes:
+      - sample_logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /logs/events.jsonl"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+
+  agent-evaluation:
+    build:
+      context: ../..
+      dockerfile: docker/evaluation/Dockerfile
+    depends_on:
+      sample-log-source:
+        condition: service_healthy
+    volumes:
+      - sample_logs:/logs:ro
+
+volumes:
+  sample_logs:

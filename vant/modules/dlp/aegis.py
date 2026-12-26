@@ -1142,7 +1142,7 @@ class AegisDlpService:
             return self.remote_config
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
-            url = f"{control_server.rstrip('/')}/api/agent/dlp/config/"
+            url = f"{control_server.rstrip('/')}/aegis/api/agent/dlp/config/"
             response = requests.get(url, headers=headers, timeout=10)
             if response.status_code == 200:
                 data = response.json()
@@ -1173,7 +1173,7 @@ class AegisDlpService:
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"} if token else {}
         try:
             response = requests.post(
-                f"{server_url.rstrip('/')}/api/agent/dlp/threats/",
+                f"{server_url.rstrip('/')}/aegis/api/agent/dlp/threats/",
                 json={"agent_id": agent_id, "incidents": enriched},
                 headers=headers,
                 timeout=120,

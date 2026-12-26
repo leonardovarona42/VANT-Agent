@@ -30,6 +30,12 @@ The `infrastructure.metrics` event uses `raw_payload.schema_version = 1` and inc
 
 A degraded event includes only a safe error type, not exception text or local paths. A disabled collector emits no metrics; its disabled state is currently represented by configuration rather than a server-side collector-health event.
 
+## Process and network telemetry v1
+
+The process/connection collector returns a versioned result envelope with `schema_version = 1`, `collector_status`, and `observed_at`. Process records include stable `process_guid` derived from boot time, PID and process creation time, plus parent PID, executable, user and process start time. Connection records include protocol, address family, local/remote endpoints, state, PID and the associated process GUID when the process was observed.
+
+Command-line collection remains explicit opt-in, capped to 2,048 characters per process. Process and connection counts are independently bounded. A connection that cannot be associated with a process retains a null process GUID; consumers must not infer a process identity from PID alone.
+
 ## Privacy and limits
 
 - No packet payloads are collected.

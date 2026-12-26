@@ -59,6 +59,10 @@ class HeartbeatService:
             elif cmd_type == "collect_processes":
                 try:
                     result = self._collect_processes()
+                    if result.get("collector_status") == "disabled":
+                        client.send_command_result(cmd_id, "completed", {"status": "disabled"})
+                        logger.info("command.skipped type=collect_processes reason=collector_disabled")
+                        continue
                     if inventory_service and inventory_service.agent_id:
                         inventory_service.upload_processes(client, inventory_service.agent_id, result, logger)
                     client.send_command_result(cmd_id, "completed", {"status": "ok", "process_count": len(result.get("processes", []))})
@@ -111,11 +115,15 @@ class HeartbeatService:
 
         monitoring = self.config.get("monitoring", {})
         process_cfg = monitoring.get("processes", {})
-        return collect_process_telemetry(
+        if not bool(process_cfg.get("enabled", False)):
+            return {"processes": [], "connections": [], "collector_status": "disabled"}
+        result = collect_process_telemetry(
             include_command_line=bool(process_cfg.get("include_command_line", False)),
             max_processes=process_cfg.get("max_processes", 5000),
             max_connections=process_cfg.get("max_connections", 10000),
         )
+        result["collector_status"] = "collected"
+        return result
 
     def _apply_config(self, config_data, config_path, logger):
         from vant.config import save_config

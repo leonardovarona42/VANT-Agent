@@ -40,3 +40,20 @@ def test_metrics_collector_reports_degraded_without_leaking_error_text(mocker):
     assert event["raw_payload"]["collector_status"] == "degraded"
     assert event["raw_payload"]["error_type"] == "OSError"
     assert "private path" not in str(event["raw_payload"])
+
+
+def test_metrics_collector_respects_minimum_interval(mocker):
+    mocker.patch("vant.modules.collectors.infrastructure_metrics.time.monotonic", side_effect=[10.0, 20.0])
+    mocker.patch("vant.modules.collectors.infrastructure_metrics.psutil.cpu_percent", return_value=1.0)
+    mocker.patch("vant.modules.collectors.infrastructure_metrics.psutil.virtual_memory", return_value=SimpleNamespace(
+        total=1000, available=900, used=100, percent=10.0
+    ))
+    mocker.patch("vant.modules.collectors.infrastructure_metrics.psutil.disk_usage", return_value=SimpleNamespace(
+        total=2000, used=1000, free=1000, percent=50.0
+    ))
+    mocker.patch("vant.modules.collectors.infrastructure_metrics.psutil.net_io_counters", return_value={})
+    mocker.patch("vant.modules.collectors.infrastructure_metrics.psutil.cpu_count", return_value=2)
+    mocker.patch("vant.modules.collectors.infrastructure_metrics.psutil.boot_time", return_value=1_700_000_000)
+    collector = InfrastructureMetricsCollector({"enabled": True, "interval": 60, "disk_paths": ["/"]}, {})
+    assert len(collector.collect()) == 1
+    assert collector.collect() == []

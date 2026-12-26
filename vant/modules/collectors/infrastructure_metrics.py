@@ -1,6 +1,7 @@
 """Low-overhead, first-party host metrics collector (no process arguments or packet payloads)."""
 from datetime import datetime, timezone
 import platform
+import time
 
 import psutil
 
@@ -10,15 +11,29 @@ from vant.modules.collectors.base import CollectorBase
 class InfrastructureMetricsCollector(CollectorBase):
     source_type = "infrastructure_metrics"
 
+    def __init__(self, cfg=None, agent_cfg=None):
+        super().__init__(cfg, agent_cfg)
+        self._last_collected = 0.0
+
     def collect(self):
         if not self.cfg.get("enabled", False):
             return []
+        monotonic_now = time.monotonic()
+        try:
+            interval = min(max(int(self.cfg.get("interval", 60)), 15), 86400)
+        except (TypeError, ValueError):
+            interval = 60
+        if self._last_collected and monotonic_now - self._last_collected < interval:
+            return []
+        self._last_collected = monotonic_now
         now = datetime.now(timezone.utc).isoformat()
         host = self.agent_cfg.get("host_name", platform.node())
         try:
             cpu = psutil.cpu_percent(interval=0)
             memory = psutil.virtual_memory()
-            disk_paths = self.cfg.get("disk_paths") or ["/" if platform.system() != "Windows" else (psutil.disk_partitions()[0].mountpoint if psutil.disk_partitions() else "C:\\")]
+            partitions = psutil.disk_partitions() if platform.system() == "Windows" else []
+            default_disk = partitions[0].mountpoint if partitions else "C:\\\\"
+            disk_paths = self.cfg.get("disk_paths") or ["/" if platform.system() != "Windows" else default_disk]
             disks = {}
             for path in disk_paths[:8]:
                 try:
@@ -73,7 +88,7 @@ class InfrastructureMetricsCollector(CollectorBase):
                 "raw_payload": payload,
                 "tags": ["infrastructure", "metrics", "v1"],
             }]
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (psutil.Error, OSError, RuntimeError, ValueError) as exc:
             return [{
                 "source_type": self.source_type,
                 "source_name": "vant-infrastructure-metrics",

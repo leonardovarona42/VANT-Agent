@@ -80,3 +80,15 @@ def test_collection_is_bounded():
         boot_time=1,
     )
     assert len(result["processes"]) == 3
+
+
+def test_process_telemetry_includes_versioned_envelope():
+    result = collect_process_telemetry(
+        process_iter=lambda attrs: [],
+        net_connections=lambda kind: [],
+        boot_time=1_700_000_000,
+        observed_at="2026-01-01T00:00:00+00:00",
+    )
+    assert result["schema_version"] == 1
+    assert result["collector_status"] == "collected"
+    assert result["observed_at"] == "2026-01-01T00:00:00+00:00"

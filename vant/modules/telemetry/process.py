@@ -45,7 +45,7 @@ def collect_process_telemetry(
     net_connections: Callable[..., Any] | None = None,
     boot_time: float | None = None,
     observed_at: str | None = None,
-) -> dict[str, list[dict[str, Any]]]:
+) -> dict[str, Any]:
     """Collect bounded process lineage and process-associated inet connections.
 
     Iterators and clock values are injectable to keep tests deterministic.
@@ -128,4 +128,4 @@ def collect_process_telemetry(
         # Return process telemetry even when socket enumeration is restricted.
         pass
 
-    return {"processes": processes, "connections": connections}
+    return {"schema_version": 1, "collector_status": "collected", "observed_at": observed_at, "processes": processes, "connections": connections}

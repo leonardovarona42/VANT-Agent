@@ -170,7 +170,13 @@ def _expand_scan_paths(paths):
     expanded = []
     seen = set()
     for path in paths or []:
-        value = os.path.expandvars(os.path.expanduser(path))
+        value = os.path.expanduser(path)
+        value = re.sub(
+            r"%([^%]+)%",
+            lambda match: os.environ.get(match.group(1), ""),
+            value,
+        )
+        value = os.path.expandvars(value)
         if not value:
             continue
         resolved = str(Path(value))
@@ -1136,7 +1142,7 @@ class AegisDlpService:
             return self.remote_config
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
-            url = f"{control_server.rstrip('/')}/api/agent/dlp/config/"
+            url = f"{control_server.rstrip('/')}/aegis/api/agent/dlp/config/"
             response = requests.get(url, headers=headers, timeout=10)
             if response.status_code == 200:
                 data = response.json()
@@ -1167,7 +1173,7 @@ class AegisDlpService:
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"} if token else {}
         try:
             response = requests.post(
-                f"{server_url.rstrip('/')}/api/agent/dlp/threats/",
+                f"{server_url.rstrip('/')}/aegis/api/agent/dlp/threats/",
                 json={"agent_id": agent_id, "incidents": enriched},
                 headers=headers,
                 timeout=120,
@@ -1216,13 +1222,14 @@ class AegisDlpService:
         quarantine_enabled = dlp_cfg.get("quarantine_enabled", True)
 
         for policy in policies:
-            scan_mode = policy.get("scan_mode", "all")
-            if scan_mode == "all":
+            scan_mode = policy.get("scan_mode")
+            if scan_mode == "all" and not policy.get("scan_paths"):
                 scan_paths = [str(p) for p in _default_paths()]
             else:
                 scan_paths.extend(policy.get("scan_paths") or [])
             monitored_extensions.update(e.lower() for e in (policy.get("monitored_extensions") or []))
-            max_file_size_mb = max(max_file_size_mb, int(policy.get("max_file_size_mb", 10) or 10))
+            policy_max_file_size = int(policy.get("max_file_size_mb", 10) or 10)
+            max_file_size_mb = min(max_file_size_mb, policy_max_file_size)
             for rule in policy.get("rules") or []:
                 rules.append((policy, rule))
 
@@ -1238,10 +1245,6 @@ class AegisDlpService:
 
         if not scan_paths:
             scan_paths = default_paths
-        elif not local_scan_paths:
-            for p in default_paths:
-                if p not in scan_paths:
-                    scan_paths.append(p)
 
         monitored_extensions.update(e.lower() for e in (dlp_cfg.get("monitored_extensions") or []))
         monitored_extensions.update(DEFAULT_DLP_EXTENSIONS)
@@ -1282,7 +1285,7 @@ class AegisDlpService:
         for path in files_to_scan:
             try:
                 stat = path.stat()
-                cache_value = f"{int(stat.st_mtime)}:{stat.st_size}"
+                cache_value = f"{stat.st_mtime_ns}:{stat.st_size}"
             except Exception:
                 continue
             cache_key = str(path).lower()
@@ -1348,7 +1351,7 @@ class AegisDlpService:
                 ).hexdigest()
                 prev_mtime = alert_mtimes.get(incident_key, 0)
                 try:
-                    cur_mtime = int(path.stat().st_mtime)
+                    cur_mtime = path.stat().st_mtime_ns
                 except Exception:
                     cur_mtime = 0
                 if incident_key in known and cur_mtime == prev_mtime:

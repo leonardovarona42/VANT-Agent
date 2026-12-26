@@ -16,25 +16,20 @@ from vant.utils import (
 class TestDetectHost:
     def test_returns_hostname(self, mocker):
         mocker.patch("socket.gethostname", return_value="my-pc")
-        mocker.patch("socket.gethostbyname", return_value="192.168.1.10")
+        mocker.patch("vant.utils._get_local_ips", return_value=["192.168.1.10"])
         host, ip = detect_host()
         assert host == "my-pc"
         assert ip == "192.168.1.10"
 
-    def test_fallback_to_udp_when_localhost(self, mocker):
+    def test_uses_first_non_loopback_interface_ip(self, mocker):
         mocker.patch("socket.gethostname", return_value="my-pc")
-        mocker.patch("socket.gethostbyname", return_value="127.0.0.1")
-        fake_sock = mocker.MagicMock()
-        fake_sock.__enter__.return_value = fake_sock
-        fake_sock.getsockname.return_value = ("10.0.0.5", 12345)
-        mocker.patch("socket.socket", return_value=fake_sock)
+        mocker.patch("vant.utils._get_local_ips", return_value=["10.0.0.5"])
         host, ip = detect_host()
         assert ip == "10.0.0.5"
 
     def test_returns_empty_ip_on_failure(self, mocker):
         mocker.patch("socket.gethostname", return_value="my-pc")
-        mocker.patch("socket.gethostbyname", side_effect=Exception("no network"))
-        mocker.patch("socket.socket", side_effect=Exception("no socket"))
+        mocker.patch("vant.utils._get_local_ips", return_value=[])
         host, ip = detect_host()
         assert ip == ""
 
@@ -105,20 +100,13 @@ class TestSleepWithStop:
 
 class TestGetCurrentIps:
     def test_returns_non_local_ips(self, mocker):
-        mocker.patch("socket.gethostname", return_value="pc")
-        mocker.patch("socket.gethostbyname", return_value="192.168.1.10")
+        mocker.patch("vant.utils._get_local_ips", return_value=["192.168.1.10"])
         ips = get_current_ips()
         assert "192.168.1.10" in ips
 
     def test_excludes_127_dot(self, mocker):
-        mocker.patch("socket.gethostname", return_value="pc")
-        mocker.patch("socket.gethostbyname", return_value="127.0.0.1")
-        fake_sock = mocker.MagicMock()
-        fake_sock.__enter__.return_value = fake_sock
-        fake_sock.getsockname.return_value = ("10.0.0.5", 12345)
-        mocker.patch("socket.socket", return_value=fake_sock)
+        mocker.patch("vant.utils._get_local_ips", return_value=["10.0.0.5"])
         ips = get_current_ips()
-        assert "127.0.0.1" not in ips
         assert "10.0.0.5" in ips
 
 

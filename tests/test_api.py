@@ -11,11 +11,10 @@ def client(sample_config_dict):
 class TestVantClientInit:
     def test_urls_from_config(self, client):
         assert client.base_url == "http://localhost:8000"
-        assert client.logs_url == "http://localhost:9201"
 
-    def default_auth_is_none(self, client):
-        assert client.auth_mode == "none"
+    def test_default_auth_is_none(self, client):
         assert client.token == ""
+        assert "Authorization" not in client._headers()
 
     def test_timeout_from_config(self, client):
         assert client.timeout == 15
@@ -29,17 +28,13 @@ class TestVantClientAuth:
         headers = c._headers()
         assert headers["Authorization"] == "Bearer my-token"
 
-    def test_basic_auth(self, sample_config_dict):
-        sample_config_dict["server"]["auth_mode"] = "basic"
-        sample_config_dict["server"]["auth_username"] = "user"
-        sample_config_dict["server"]["auth_password"] = "pass"
+    def test_service_secret_header(self, sample_config_dict):
+        sample_config_dict["server"]["service_secret"] = "service-secret"
         c = VantClient(sample_config_dict)
-        auth = c._auth()
-        assert auth == ("user", "pass")
+        assert c._headers()["X-Service-Secret"] == "service-secret"
 
     def test_no_auth(self, client):
         assert "Authorization" not in client._headers()
-        assert client._auth() is None
 
 
 class TestVantClientUrls:

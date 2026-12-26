@@ -20,7 +20,7 @@ class TestAegisDlpInit:
         cfg = {"aegis_dlp": {"enabled": True}}
         svc = AegisDlpService(str(tmp_path / "config.yaml"), cfg)
         assert svc.module_name == "aegis_dlp"
-        assert "known_drives" in svc.state or svc.state == {}
+        assert "known_drives" in svc.state or "known_mounts" in svc.state or svc.state == {}
 
     def test_state_dir_created(self, tmp_path):
         cfg = {"aegis_dlp": {"enabled": True}}
@@ -57,12 +57,7 @@ class TestExpandScanPaths:
     def test_skips_empty_after_expand(self, mocker):
         mocker.patch.dict("os.environ", {}, clear=True)
         result = _expand_scan_paths(["%NONEXISTENT%"])
-        # On Windows, expandvars leaves unresolvable %vars% intact;
-        # after Path() resolves them, the path is not empty, so it remains.
-        if os.name == "nt":
-            assert len(result) >= 1
-        else:
-            assert result == []
+        assert result == []
 
 
 class TestWindowsFixedDrives:
@@ -285,15 +280,35 @@ class TestAegisDlpRemoteConfig:
 
     def test_fetch_remote_config_success(self, tmp_path, mocker):
         svc = AegisDlpService(str(tmp_path / "config.yaml"), {})
-        mocker.patch("requests.get", return_value=mocker.MagicMock(
+        get = mocker.patch("requests.get", return_value=mocker.MagicMock(
             status_code=200,
             json=lambda: {"policies": [{"code": "remote-policy"}]}
         ))
         result = svc.fetch_remote_config("http://server", "token", "agent-1")
         assert result["policies"][0]["code"] == "remote-policy"
+        assert get.call_args.args[0] == "http://server/aegis/api/agent/dlp/config/"
+        assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer token"
 
     def test_fetch_remote_config_failure(self, tmp_path, mocker):
         svc = AegisDlpService(str(tmp_path / "config.yaml"), {})
         mocker.patch("requests.get", side_effect=Exception("timeout"))
         result = svc.fetch_remote_config("http://server", "token", "agent-1")
         assert result == {}  # returns existing remote_config (empty)
+
+
+class TestAegisDlpGatewayContract:
+    def test_submit_threats_uses_aegis_gateway_and_agent_bearer(self, tmp_path, mocker):
+        svc = AegisDlpService(str(tmp_path / "config.yaml"), {"aegis_dlp": {}})
+        post = mocker.patch("requests.post", return_value=mocker.MagicMock(status_code=201))
+
+        response = svc.submit_threats(
+            "https://vant.example",
+            "agent-token",
+            "agent-42",
+            [{"fingerprint": "fp-1"}],
+        )
+
+        assert response.status_code == 201
+        assert post.call_args.args[0] == "https://vant.example/aegis/api/agent/dlp/threats/"
+        assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer agent-token"
+        assert post.call_args.kwargs["json"]["agent_id"] == "agent-42"

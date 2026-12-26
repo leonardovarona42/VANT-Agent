@@ -32,6 +32,11 @@ dlp:
 
 monitoring:
   enabled: true
+  processes:
+    enabled: false
+    include_command_line: false
+    max_processes: 5000
+    max_connections: 10000
   services:
     enabled: true
     monitored_services:

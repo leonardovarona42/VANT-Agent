@@ -15,12 +15,14 @@ def test_process_lineage_has_stable_identity_and_parent():
         "exe": "/usr/bin/worker", "create_time": 100.5,
         "cmdline": ["worker", "--token", "sensitive"],
     })
+    requested_attrs = []
     result = collect_process_telemetry(
-        process_iter=lambda attrs: [process],
+        process_iter=lambda attrs: (requested_attrs.extend(attrs) or [process]),
         net_connections=lambda kind: [],
         boot_time=10,
         observed_at="2026-01-01T00:00:00+00:00",
     )
+    assert "cmdline" not in requested_attrs
     item = result["processes"][0]
     assert item["parent_pid"] == 7
     assert item["process_start_time"] == "1970-01-01T00:01:40.500000+00:00"

@@ -110,6 +110,11 @@ DEFAULTS = {
     },
     "monitoring": {
         "enabled": False,
+        "infrastructure": {
+            "enabled": False,
+            "interval": 60,
+            "disk_paths": [],
+        },
         "processes": {
             "enabled": False,
             "include_command_line": False,

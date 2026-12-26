@@ -165,6 +165,14 @@ def build_collectors(cfg, logger):
             logger.warning("file_log collector failed to load: %s", e)
 
     mon_cfg = cfg.get("monitoring", {})
+    infrastructure_cfg = mon_cfg.get("infrastructure", {})
+    if infrastructure_cfg.get("enabled", False):
+        try:
+            from vant.modules.collectors.infrastructure_metrics import InfrastructureMetricsCollector
+            collectors.append(InfrastructureMetricsCollector(infrastructure_cfg, agent_cfg))
+        except Exception as e:
+            logger.warning("infrastructure metrics collector failed to load: %s", e)
+
     if mon_cfg.get("enabled") or mon_cfg.get("processes", {}).get("enabled"):
         try:
             from vant.modules.collectors.system_monitor import SystemMonitorCollector

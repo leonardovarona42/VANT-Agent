@@ -32,6 +32,12 @@ dlp:
 
 monitoring:
   enabled: true
+  infrastructure:
+    enabled: false
+    interval: 60
+    disk_paths:
+      - /
+
   processes:
     enabled: false
     include_command_line: false

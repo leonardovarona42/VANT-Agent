@@ -64,9 +64,10 @@ def collect_process_telemetry(
     process_by_pid: dict[int, dict[str, Any]] = {}
 
     try:
-        iterator = process_iter(attrs=[
-            "pid", "ppid", "name", "username", "exe", "create_time", "cmdline"
-        ])
+        attrs = ["pid", "ppid", "name", "username", "exe", "create_time"]
+        if include_command_line:
+            attrs.append("cmdline")
+        iterator = process_iter(attrs=attrs)
         for proc in iterator:
             if len(processes) >= max_processes:
                 break
@@ -95,7 +96,7 @@ def collect_process_telemetry(
                 process_by_pid[int(pid)] = item
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, KeyError, TypeError, ValueError):
                 continue
-    except (psutil.AccessDenied, OSError):
+    except (psutil.Error, OSError):
         # Some operating systems require elevated privileges for full process enumeration.
         pass
 
@@ -123,7 +124,7 @@ def collect_process_telemetry(
                 })
             except (OSError, TypeError, ValueError):
                 continue
-    except (psutil.AccessDenied, OSError):
+    except (psutil.Error, OSError):
         # Return process telemetry even when socket enumeration is restricted.
         pass
 

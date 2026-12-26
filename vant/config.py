@@ -110,6 +110,12 @@ DEFAULTS = {
     },
     "monitoring": {
         "enabled": False,
+        "processes": {
+            "enabled": False,
+            "include_command_line": False,
+            "max_processes": 5000,
+            "max_connections": 10000,
+        },
         "services": {
             "enabled": False,
             "monitored_services": [],

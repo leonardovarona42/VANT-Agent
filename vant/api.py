@@ -109,7 +109,12 @@ class VantClient:
         )
 
     def register_agent(self, data):
-        return self._post(f"{self.base_url}/inventory/api/register/", data)
+        # Legacy shared secret is limited to the enrollment endpoint.
+        return self._post(
+            f"{self.base_url}/inventory/api/register/",
+            data,
+            include_bootstrap=True,
+        )
 
     def send_heartbeat(self, agent_id, ip_address=None, config_version=0):
         payload = {"agent_id": agent_id, "config_version": config_version}
@@ -150,7 +155,7 @@ class VantClient:
         return resp.json()
 
     def upsert_source(self, source):
-        return self._post(f"{self.base_url}/logs/api/sources/", source)
+        return self._post(f"{self.base_url}/logs/api/agent/sources/", source)
 
     def upload_screenshot(self, agent_id, image_b64):
         payload = {"agent_id": str(agent_id), "image": image_b64}

@@ -13,7 +13,7 @@ class TestVantClientInit:
         assert client.base_url == "http://localhost:8000"
         assert client.logs_url == "http://localhost:9201"
 
-    def default_auth_is_none(self, client):
+    def test_default_auth_is_none(self, client):
         assert client.auth_mode == "none"
         assert client.token == ""
 

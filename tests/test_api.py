@@ -62,6 +62,13 @@ class TestVantClientAuth:
         c.register_with_auth({"agent_id": "agent-1"})
         assert mock_post.call_args.kwargs["include_bootstrap"] is True
 
+    def test_inventory_registration_uses_bootstrap_credential(self, sample_config_dict, mocker):
+        sample_config_dict["server"]["service_secret"] = "legacy-bootstrap-secret"
+        c = VantClient(sample_config_dict)
+        mock_post = mocker.patch.object(c, "_post")
+        c.register_agent({"hostname": "endpoint-1"})
+        assert mock_post.call_args.kwargs["include_bootstrap"] is True
+
     def test_actual_bootstrap_and_agent_requests_use_separate_headers(self, sample_config_dict, mocker):
         sample_config_dict["server"]["service_secret"] = "legacy-bootstrap-secret"
         sample_config_dict["server"]["auth_token"] = "individual-agent-token"
@@ -89,7 +96,7 @@ class TestVantClientUrls:
         client.upsert_source({"source_id": "test", "source_type": "file_log"})
         mock_post.assert_called_once()
         url, payload = mock_post.call_args[0]
-        assert "/logs/api/sources/" in url
+        assert "/logs/api/agent/sources/" in url
         assert payload["source_id"] == "test"
 
     def test_send_heartbeat_without_ip(self, client, mocker):

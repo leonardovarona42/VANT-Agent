@@ -1,55 +1,86 @@
 import os
-import sys
+from copy import deepcopy
 from pathlib import Path
 
 import yaml
 
 def find_config():
-    """Find configuration file in standard locations"""
-    # Check current directory
-    if os.path.exists("config.yaml"):
-        return "config.yaml"
+    """Find an existing configuration file, or return None."""
+    candidates = (
+        Path("config.yaml"),
+        Path(os.path.expanduser("~/config.yaml")),
+        Path("/etc/vant/config.yaml"),
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
-    # Check user home directory
-    home_config = os.path.expanduser("~/config.yaml")
-    if os.path.exists(home_config):
-        return home_config
-
-    # Check /etc directory
-    etc_config = "/etc/vant/config.yaml"
-    if os.path.exists(etc_config):
-        return etc_config
-
-    # Return default location (will be created if doesn't exist)
-    return "config.yaml"
 
 def load_config(config_path):
-    """Load configuration from YAML file, merging with defaults"""
-    config = DEFAULTS.copy()
+    """Load a config file and merge it over a fresh copy of defaults."""
+    if not config_path:
+        raise FileNotFoundError("No configuration path supplied")
+    path = Path(config_path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
 
-    if os.path.exists(config_path):
-        try:
-            with open(config_path, 'r') as f:
-                user_config = yaml.safe_load(f)
-                if user_config:
-                    # Deep merge user config with defaults
-                    config = _deep_merge(config, user_config)
-        except Exception as e:
-            print(f"Warning: Failed to load config from {config_path}: {e}")
-            print("Using default configuration")
-    else:
-        print(f"Info: Config file {config_path} not found, using defaults")
+    with path.open("r", encoding="utf-8") as stream:
+        user_config = yaml.safe_load(stream) or {}
+    if not isinstance(user_config, dict):
+        raise ValueError("Agent configuration must be a YAML mapping")
 
-    return config
+    return _deep_merge(deepcopy(DEFAULTS), user_config)
+
 
 def _deep_merge(base, update):
-    """Deep merge two dictionaries"""
+    """Deep merge two dictionaries without mutating either input."""
     for key, value in update.items():
         if key in base and isinstance(base[key], dict) and isinstance(value, dict):
             _deep_merge(base[key], value)
         else:
-            base[key] = value
+            base[key] = deepcopy(value)
     return base
+
+
+def save_config(config_path, config):
+    """Atomically merge and persist config with owner-only file permissions."""
+    if not config_path:
+        raise ValueError("Configuration path is required")
+    if not isinstance(config, dict):
+        raise TypeError("Configuration must be a dictionary")
+
+    path = Path(config_path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = {}
+    if path.is_file():
+        with path.open("r", encoding="utf-8") as stream:
+            existing = yaml.safe_load(stream) or {}
+        if not isinstance(existing, dict):
+            raise ValueError("Existing configuration must be a YAML mapping")
+
+    merged = _deep_merge(deepcopy(existing), config)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            yaml.safe_dump(merged, stream, sort_keys=False, allow_unicode=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            temporary.chmod(0o600)
+        except OSError:
+            pass
+        os.replace(temporary, path)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return merged
 
 DEFAULTS = {
     "server": {

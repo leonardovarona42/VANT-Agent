@@ -1,4 +1,5 @@
 import os
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 
@@ -60,16 +61,17 @@ def save_config(config_path, config):
             raise ValueError("Existing configuration must be a YAML mapping")
 
     merged = _deep_merge(deepcopy(existing), config)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    temporary = Path(temporary_name)
     try:
-        with temporary.open("w", encoding="utf-8") as stream:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             yaml.safe_dump(merged, stream, sort_keys=False, allow_unicode=True)
             stream.flush()
             os.fsync(stream.fileno())
-        try:
-            temporary.chmod(0o600)
-        except OSError:
-            pass
         os.replace(temporary, path)
         try:
             path.chmod(0o600)

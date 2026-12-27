@@ -61,3 +61,23 @@ logging:
 compliance:
   enabled: true
   interval: 86400  # 24 hours in seconds
+
+# Governed SOAR/EDR commands: off by default, dry-run when enabled.
+# Polling fails closed without agent id + tenant id + auth token.
+commands:
+  enabled: false
+  dry_run: true
+  tenant_id: ""
+  poll_interval_seconds: 30
+  max_poll_interval_seconds: 600
+  command_ttl_seconds: 900
+  allowed_types: []
+  firewall:
+    allow_real: false
+    max_ttl_seconds: 86400
+
+# Screen sharing requires explicit local consent; a remote command
+# can never grant it.
+screen_share:
+  consent_granted: false
+  max_duration_seconds: 900

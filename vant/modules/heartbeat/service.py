@@ -84,9 +84,16 @@ class HeartbeatService:
                 return "stop"
             elif cmd_type == "start_screen_share":
                 logger.info("command.start_screen_share received")
-                if screen_service:
-                    screen_service.start()
+                if screen_service and screen_service.start() is not False:
                     client.send_command_result(cmd_id, "completed", {"status": "screen_sharing_started"})
+                elif screen_service:
+                    # Local consent missing: remote command cannot grant it.
+                    client.send_command_result(
+                        cmd_id, "rejected", {},
+                        {"code": "screen_consent_missing",
+                         "message": "screen sharing requires explicit local consent",
+                         "retryable": False},
+                    )
                 else:
                     client.send_command_result(cmd_id, "failed", {"error": "screen_service_unavailable"})
             elif cmd_type == "stop_screen_share":
@@ -96,17 +103,32 @@ class HeartbeatService:
                     client.send_command_result(cmd_id, "completed", {"status": "screen_sharing_stopped"})
                 else:
                     client.send_command_result(cmd_id, "failed", {"error": "screen_service_unavailable"})
-            elif cmd_type == "update_agent":
-                logger.info("command.update_agent received")
-                client.send_command_result(cmd_id, "completed", {"status": "not_implemented"})
+            elif cmd_type in ("update_agent", "collect_logs"):
+                # Honest failure instead of fake success; governed path is
+                # vant.modules.commands (see docs/COMMANDS.md).
+                logger.info("command.%s received (not implemented)", cmd_type)
+                client.send_command_result(
+                    cmd_id, "rejected", {},
+                    {"code": "not_implemented",
+                     "message": f"{cmd_type} has no governed handler yet",
+                     "retryable": False},
+                )
             elif cmd_type == "run_script":
-                logger.info("command.run_script received")
-                client.send_command_result(cmd_id, "completed", {"status": "not_implemented"})
-            elif cmd_type == "collect_logs":
-                logger.info("command.collect_logs received")
-                client.send_command_result(cmd_id, "completed", {"status": "not_implemented"})
+                # Arbitrary script/shell execution is never performed.
+                logger.warning("command.run_script rejected id=%s", cmd_id)
+                client.send_command_result(
+                    cmd_id, "rejected", {},
+                    {"code": "forbidden_command_type",
+                     "message": "run_script is never executed by the agent",
+                     "retryable": False},
+                )
             else:
-                client.send_command_result(cmd_id, "completed", {"status": f"unknown_command:{cmd_type}"})
+                client.send_command_result(
+                    cmd_id, "rejected", {"status": f"unknown_command:{cmd_type}"},
+                    {"code": "unknown_command_type",
+                     "message": f"unknown command type: {cmd_type}",
+                     "retryable": False},
+                )
 
         return "reload" if reloaded else None
 
@@ -129,12 +151,11 @@ class HeartbeatService:
         from vant.config import save_config
 
         updates = {}
-        for section in ["inventory", "collectors", "dlp", "agent", "monitoring"]:
+        # server/commands/screen_share are local-only: a remote push must
+        # not repoint the agent, enable commands or grant screen consent.
+        for section in ["inventory", "collectors", "dlp", "agent", "monitoring", "logging"]:
             if section in config_data:
                 updates[section] = config_data[section]
-
-        if "server" in config_data:
-            updates["server"] = config_data["server"]
 
         if updates:
             try:

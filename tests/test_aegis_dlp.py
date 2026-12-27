@@ -1,6 +1,7 @@
-import pytest
-
 import os
+import stat
+
+import pytest
 
 from vant.modules.dlp.aegis import (
     AegisDlpService,
@@ -20,7 +21,8 @@ class TestAegisDlpInit:
         cfg = {"aegis_dlp": {"enabled": True}}
         svc = AegisDlpService(str(tmp_path / "config.yaml"), cfg)
         assert svc.module_name == "aegis_dlp"
-        assert "known_drives" in svc.state or svc.state == {}
+        expected_key = "known_drives" if os.name == "nt" else "known_mounts"
+        assert expected_key in svc.state
 
     def test_state_dir_created(self, tmp_path):
         cfg = {"aegis_dlp": {"enabled": True}}
@@ -38,6 +40,12 @@ class TestAegisDlpInit:
         )
         svc2 = AegisDlpService(str(tmp_path / "config.yaml"), cfg)
         assert svc2.state.get("test_key") == "test_value"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_state_file_is_owner_only(self, tmp_path):
+        svc = AegisDlpService(str(tmp_path / "config.yaml"), {"aegis_dlp": {"enabled": True}})
+        svc.queue_incidents([{"fingerprint": "private-state"}])
+        assert stat.S_IMODE(svc.state_path.stat().st_mode) == 0o600
 
 
 class TestExpandScanPaths:

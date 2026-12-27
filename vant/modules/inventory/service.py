@@ -144,7 +144,7 @@ class InventoryService:
         if not self.agent_id:
             return False
 
-        is_windows = os.name == "nt"
+        is_windows = platform.system().lower() == "windows"
 
         if is_windows:
             hw = collect_windows_hardware()

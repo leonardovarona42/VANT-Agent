@@ -400,8 +400,8 @@ def run_with_stop(config_path, stop_event):
     )
 
     agent_authenticated = False
-    if inv_service and not inv_service.agent_id:
-        logger.info("registering with inventory service...")
+    if inv_service and (not inv_service.agent_id or not inv_service._state.get("auth_token")):
+        logger.info("registering or refreshing agent credential with inventory service...")
         inv_service.register(client, logger)
 
     if inv_service and inv_service.agent_id:

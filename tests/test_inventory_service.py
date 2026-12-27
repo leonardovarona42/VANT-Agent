@@ -1,3 +1,6 @@
+import os
+import stat
+
 import pytest
 
 from vant.modules.inventory.service import InventoryService
@@ -16,6 +19,18 @@ class TestInventoryServiceInit:
     def test_state_dir_created(self, inv_service, tmp_path):
         state_dir = tmp_path / ".vant_state"
         assert state_dir.exists()
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_state_directory_is_private(self, inv_service, tmp_path):
+        state_dir = tmp_path / ".vant_state"
+        assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_persisted_agent_token_file_is_private(self, inv_service, tmp_path):
+        inv_service._state["auth_token"] = "agent-secret-token"
+        inv_service._save_state()
+        state_file = tmp_path / ".vant_state" / "inventory_state.json"
+        assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
 
     def test_config_version_defaults_to_zero(self, inv_service):
         assert inv_service.config_version == 0

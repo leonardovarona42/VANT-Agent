@@ -24,6 +24,10 @@ class VantClient:
         self.base_url = (
             control.get("server_url") or server.get("url") or "https://localhost"
         ).rstrip("/")
+        self.logs_url = (server.get("logs_url") or f"{self.base_url}/logs").rstrip("/")
+        self.auth_mode = str(server.get("auth_mode", "none") or "none").lower()
+        self.auth_username = server.get("auth_username", "")
+        self.auth_password = server.get("auth_password", "")
 
         self.timeout = int(
             output.get("timeout_seconds")
@@ -61,6 +65,11 @@ class VantClient:
     def set_token(self, token):
         self.token = token
 
+    def _auth(self):
+        if self.auth_mode == "basic" and self.auth_username and self.auth_password:
+            return (self.auth_username, self.auth_password)
+        return None
+
     def _headers(self, include_bootstrap=False):
         """Build headers without reusing the bootstrap secret as workload auth."""
         h = {"Content-Type": "application/json"}
@@ -76,7 +85,7 @@ class VantClient:
             return self._session.post(
                 url, json=payload, headers=self._headers(include_bootstrap=include_bootstrap),
                 timeout=timeout or self.timeout, verify=self.verify,
-                cert=self.cert_pair,
+                cert=self.cert_pair, auth=self._auth(),
             )
         except requests.exceptions.ConnectionError:
             logger.warning("connection_failed url=%s", url)
@@ -150,12 +159,12 @@ class VantClient:
     def ingest_logs(self, events):
         if not events:
             return {"ok": True, "inserted": 0}
-        resp = self._post(f"{self.base_url}/logs/api/ingest/bulk/", {"events": events}, timeout=30)
+        resp = self._post(f"{self.logs_url}/api/ingest/bulk/", {"events": events}, timeout=30)
         resp.raise_for_status()
         return resp.json()
 
     def upsert_source(self, source):
-        return self._post(f"{self.base_url}/logs/api/agent/sources/", source)
+        return self._post(f"{self.logs_url}/api/agent/sources/", source)
 
     def upload_screenshot(self, agent_id, image_b64):
         payload = {"agent_id": str(agent_id), "image": image_b64}

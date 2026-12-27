@@ -169,9 +169,18 @@ def _save_state(path, data):
 def _expand_scan_paths(paths):
     expanded = []
     seen = set()
-    for path in paths or []:
-        value = os.path.expandvars(os.path.expanduser(path))
-        if not value:
+    for raw_path in paths or []:
+        if raw_path is None:
+            continue
+        value = os.path.expandvars(os.path.expanduser(str(raw_path)))
+        # Windows-style %VAR% paths also appear in centrally managed policy
+        # payloads when an agent runs on Linux/macOS.
+        value = re.sub(
+            r"%([^%]+)%",
+            lambda match: os.environ.get(match.group(1), match.group(0)),
+            value,
+        )
+        if not value or re.search(r"%[^%]+%", value):
             continue
         resolved = str(Path(value))
         key = resolved.lower()
@@ -1222,7 +1231,7 @@ class AegisDlpService:
             else:
                 scan_paths.extend(policy.get("scan_paths") or [])
             monitored_extensions.update(e.lower() for e in (policy.get("monitored_extensions") or []))
-            max_file_size_mb = max(max_file_size_mb, int(policy.get("max_file_size_mb", 10) or 10))
+            max_file_size_mb = min(max_file_size_mb, int(policy.get("max_file_size_mb", 10) or max_file_size_mb))
             for rule in policy.get("rules") or []:
                 rules.append((policy, rule))
 

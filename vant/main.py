@@ -399,6 +399,7 @@ def run_with_stop(config_path, stop_event):
         ",".join([c.source_type for c in collectors]) or "none",
     )
 
+    agent_authenticated = False
     if inv_service and not inv_service.agent_id:
         logger.info("registering with inventory service...")
         inv_service.register(client, logger)
@@ -410,6 +411,7 @@ def run_with_stop(config_path, stop_event):
         if auth_token:
             cfg["_auth_token"] = auth_token
             client.set_token(auth_token)
+            agent_authenticated = True
         logger.info("agent registered id=%s has_token=%s", agent_id, bool(auth_token))
         if auth_token:
             for collector in collectors:
@@ -542,6 +544,7 @@ def run_with_stop(config_path, stop_event):
                     # Upload as a log event
                     compliance_event = {
                         "source_type": "compliance_evidence",
+                        "agent_id": agent_id,
                         "source_name": "compliance_service",
                         "host_name": agent_cfg.get("host_name", ""),
                         "host_ip": agent_cfg.get("host_ip", ""),
@@ -557,7 +560,7 @@ def run_with_stop(config_path, stop_event):
                         "tags": ["compliance", "report"]
                     }
                     # We'll send the compliance event as a log
-                    if compliance_event:
+                    if compliance_event and agent_authenticated:
                         client.ingest_logs([compliance_event])
                     # Update next run time
                     next_compliance_run = now + compliance_interval
@@ -578,6 +581,7 @@ def run_with_stop(config_path, stop_event):
                     # Create alert event
                     alert_event = {
                         "source_type": "alert",
+                        "agent_id": agent_id,
                         "source_name": "rules_engine",
                         "host_name": agent_cfg.get("host_name", ""),
                         "host_ip": agent_cfg.get("host_ip", ""),
@@ -605,10 +609,12 @@ def run_with_stop(config_path, stop_event):
 
             # Send original events and alert events
             try:
-                if batch:
+                if agent_authenticated and batch:
                     client.ingest_logs(batch)
-                if alert_batch:
+                if agent_authenticated and alert_batch:
                     client.ingest_logs(alert_batch)
+                if not agent_authenticated and log_every > 0 and (cycle % log_every == 0):
+                    logger.warning("log ingestion skipped: no authenticated agent token")
                 if log_every > 0 and (cycle % log_every == 0):
                     logger.info("cycle ok events=%s collectors=%s alerts=%s",
                                len(batch), len(collectors), len(alert_batch))

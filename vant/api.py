@@ -61,18 +61,19 @@ class VantClient:
     def set_token(self, token):
         self.token = token
 
-    def _headers(self):
+    def _headers(self, include_bootstrap=False):
+        """Build headers without reusing the bootstrap secret as workload auth."""
         h = {"Content-Type": "application/json"}
-        if self.service_secret:
+        if include_bootstrap and self.service_secret:
             h["X-Service-Secret"] = self.service_secret
-        if self.token:
+        elif self.token:
             h["Authorization"] = f"Bearer {self.token}"
         return h
 
-    def _post(self, url, payload, timeout=None):
+    def _post(self, url, payload, timeout=None, include_bootstrap=False):
         try:
             return self._session.post(
-                url, json=payload, headers=self._headers(),
+                url, json=payload, headers=self._headers(include_bootstrap=include_bootstrap),
                 timeout=timeout or self.timeout, verify=self.verify,
                 cert=self.cert_pair,
             )
@@ -83,10 +84,10 @@ class VantClient:
             logger.warning("timeout url=%s", url)
             raise
 
-    def _get(self, url, timeout=None):
+    def _get(self, url, timeout=None, include_bootstrap=False):
         try:
             return self._session.get(
-                url, headers=self._headers(),
+                url, headers=self._headers(include_bootstrap=include_bootstrap),
                 timeout=timeout or self.timeout, verify=self.verify,
                 cert=self.cert_pair,
             )
@@ -98,7 +99,13 @@ class VantClient:
             raise
 
     def register_with_auth(self, data):
-        return self._post(f"{self.base_url}/auth/api/agent/register/", data)
+        # Legacy shared secret is accepted only for initial enrollment.
+        # All subsequent agent requests use the individual agent token.
+        return self._post(
+            f"{self.base_url}/auth/api/agent/register/",
+            data,
+            include_bootstrap=True,
+        )
 
     def register_agent(self, data):
         return self._post(f"{self.base_url}/inventory/api/register/", data)

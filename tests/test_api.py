@@ -62,6 +62,22 @@ class TestVantClientAuth:
         c.register_with_auth({"agent_id": "agent-1"})
         assert mock_post.call_args.kwargs["include_bootstrap"] is True
 
+    def test_actual_bootstrap_and_agent_requests_use_separate_headers(self, sample_config_dict, mocker):
+        sample_config_dict["server"]["service_secret"] = "legacy-bootstrap-secret"
+        sample_config_dict["server"]["auth_token"] = "individual-agent-token"
+        c = VantClient(sample_config_dict)
+        mock_post = mocker.patch.object(c._session, "post")
+
+        c.register_with_auth({"agent_id": "agent-1"})
+        bootstrap_headers = mock_post.call_args.kwargs["headers"]
+        assert bootstrap_headers["X-Service-Secret"] == "legacy-bootstrap-secret"
+        assert "Authorization" not in bootstrap_headers
+
+        c.submit_inventory("agent-1", {"cpu_model": "test"})
+        agent_headers = mock_post.call_args.kwargs["headers"]
+        assert agent_headers["Authorization"] == "Bearer individual-agent-token"
+        assert "X-Service-Secret" not in agent_headers
+
 
 class TestVantClientUrls:
     def test_ingest_logs_empty_batch(self, client):

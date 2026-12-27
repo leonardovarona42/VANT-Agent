@@ -11,7 +11,7 @@ import datetime
 from pathlib import Path
 from typing import Optional, Dict, Any
 
-from vant.config import load_config, find_config
+from vant.config import load_config, find_config, save_config
 from vant.utils import detect_host, configure_logging, sleep_with_stop, get_current_ips
 from vant.api import VantClient
 from vant.modules.inventory.service import InventoryService
@@ -412,6 +412,20 @@ def run_with_stop(config_path, stop_event):
             cfg["_auth_token"] = auth_token
             client.set_token(auth_token)
             agent_authenticated = True
+
+            # Consume the legacy bootstrap credential after an individual
+            # agent token has been issued. Persist only the redacted config.
+            server_cfg = cfg.setdefault("server", {})
+            if server_cfg.get("service_secret"):
+                server_cfg["service_secret"] = ""
+                client.service_secret = ""
+                persisted_cfg = {key: value for key, value in cfg.items() if key != "_auth_token"}
+                persisted_cfg["server"] = dict(server_cfg)
+                try:
+                    save_config(config_path, persisted_cfg)
+                    logger.info("bootstrap credential removed from local config")
+                except Exception as exc:
+                    logger.error("failed to persist bootstrap credential removal: %s", exc)
         logger.info("agent registered id=%s has_token=%s", agent_id, bool(auth_token))
         if auth_token:
             for collector in collectors:

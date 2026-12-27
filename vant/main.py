@@ -399,22 +399,6 @@ def run_with_stop(config_path, stop_event):
         ",".join([c.source_type for c in collectors]) or "none",
     )
 
-    for c in collectors:
-        try:
-            client.upsert_source({
-                "source_id": f"{agent_cfg.get('id', 'agent')}-{c.source_type}",
-                "source_type": c.source_type,
-                "host_name": agent_cfg.get("host_name", ""),
-                "enabled": True,
-                "meta": {
-                    "host_name": agent_cfg.get("host_name", ""),
-                    "host_ip": agent_cfg.get("host_ip", ""),
-                    "agent_version": AGENT_VERSION,
-                },
-            })
-        except Exception as e:
-            logger.warning("upsert_source failed: %s", e)
-
     if inv_service and not inv_service.agent_id:
         logger.info("registering with inventory service...")
         inv_service.register(client, logger)
@@ -427,6 +411,25 @@ def run_with_stop(config_path, stop_event):
             cfg["_auth_token"] = auth_token
             client.set_token(auth_token)
         logger.info("agent registered id=%s has_token=%s", agent_id, bool(auth_token))
+        if auth_token:
+            for collector in collectors:
+                try:
+                    client.upsert_source({
+                        "agent_id": agent_id,
+                        "source_id": f"{agent_id}-{collector.source_type}",
+                        "source_type": collector.source_type,
+                        "host_name": agent_cfg.get("host_name", ""),
+                        "enabled": True,
+                        "meta": {
+                            "host_name": agent_cfg.get("host_name", ""),
+                            "host_ip": agent_cfg.get("host_ip", ""),
+                            "agent_version": AGENT_VERSION,
+                        },
+                    })
+                except Exception as exc:
+                    logger.warning("upsert_source failed source_type=%s error=%s", collector.source_type, exc)
+        else:
+            logger.error("agent has no individual auth token; skipping log source registration")
         try:
             from vant.modules.screen.service import ScreenCaptureService
             screen_service = ScreenCaptureService(cfg, client, agent_id, logger)

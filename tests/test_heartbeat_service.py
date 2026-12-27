@@ -50,7 +50,7 @@ class TestProcessCommands:
         mock_client.send_command_result.assert_called_once_with("cmd-2", "completed", {"status": "ok"})
         assert result is None
 
-    def test_restart_agent_raises_systemexit(self, hb_service, mocker):
+    def test_restart_agent_returns_restart_signal(self, hb_service, mocker):
         mock_inv = mocker.MagicMock()
         mock_client = mocker.MagicMock()
         mock_logger = mocker.MagicMock()
@@ -62,8 +62,11 @@ class TestProcessCommands:
                 "payload": {},
             }]
         }
-        with pytest.raises(SystemExit, match="Restart requested by server"):
-            hb_service.process_commands(heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger)
+        result = hb_service.process_commands(
+            heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger
+        )
+        assert result == "restart"
+        mock_client.send_command_result.assert_called_once_with("cmd-3", "completed")
 
     def test_stop_agent_returns_stop(self, hb_service, mocker):
         mock_inv = mocker.MagicMock()

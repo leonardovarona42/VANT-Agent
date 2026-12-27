@@ -59,6 +59,10 @@ class HeartbeatService:
             elif cmd_type == "collect_processes":
                 try:
                     result = self._collect_processes()
+                    if result.get("collector_status") == "disabled":
+                        client.send_command_result(cmd_id, "completed", {"status": "disabled"})
+                        logger.info("command.skipped type=collect_processes reason=collector_disabled")
+                        continue
                     if inventory_service and inventory_service.agent_id:
                         inventory_service.upload_processes(client, inventory_service.agent_id, result, logger)
                     client.send_command_result(cmd_id, "completed", {"status": "ok", "process_count": len(result.get("processes", []))})
@@ -107,42 +111,19 @@ class HeartbeatService:
         return "reload" if reloaded else None
 
     def _collect_processes(self):
-        import psutil
-        processes = []
-        for proc in psutil.process_iter(['pid', 'name', 'username', 'cpu_percent', 'memory_percent', 'cmdline', 'exe']):
-            try:
-                info = proc.info
-                processes.append({
-                    "pid": info.get("pid"),
-                    "name": info.get("name", ""),
-                    "user": info.get("username", ""),
-                    "cpu_percent": round(info.get("cpu_percent", 0) or 0, 1),
-                    "mem_percent": round(info.get("memory_percent", 0) or 0, 1),
-                    "cmdline": " ".join(info.get("cmdline") or []),
-                    "exe": info.get("exe", ""),
-                })
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
+        from vant.modules.telemetry.process import collect_process_telemetry
 
-        connections = []
-        for conn in psutil.net_connections(kind="inet"):
-            try:
-                connections.append({
-                    "protocol": "TCP" if conn.type == 1 else "UDP",
-                    "local_addr": f"{conn.laddr.ip}:{conn.laddr.port}" if conn.laddr else "-",
-                    "remote_addr": f"{conn.raddr.ip}:{conn.raddr.port}" if conn.raddr else "-",
-                    "status": conn.status or "-",
-                    "pid": conn.pid or 0,
-                    "process_name": "",
-                })
-            except Exception:
-                continue
-
-        proc_map = {p["pid"]: p["name"] for p in processes}
-        for c in connections:
-            c["process_name"] = proc_map.get(c["pid"], "")
-
-        return {"processes": processes, "connections": connections}
+        monitoring = self.config.get("monitoring", {})
+        process_cfg = monitoring.get("processes", {})
+        if not bool(process_cfg.get("enabled", False)):
+            return {"processes": [], "connections": [], "collector_status": "disabled"}
+        result = collect_process_telemetry(
+            include_command_line=bool(process_cfg.get("include_command_line", False)),
+            max_processes=process_cfg.get("max_processes", 5000),
+            max_connections=process_cfg.get("max_connections", 10000),
+        )
+        result["collector_status"] = "collected"
+        return result
 
     def _apply_config(self, config_data, config_path, logger):
         from vant.config import save_config

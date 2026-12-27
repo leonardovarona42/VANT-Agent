@@ -5,7 +5,7 @@ setup(
     version="1.1.0",
     description="VANT-SIEM Endpoint Agent",
     url="https://github.com/leonardovarona42/VANT-SIEM",
-    packages=find_packages(),
+    packages=find_packages(exclude=("tests", "tests.*")),
     python_requires=">=3.8",
     install_requires=[
         "PyYAML>=6.0",

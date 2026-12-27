@@ -1,5 +1,5 @@
 import os
-import sys
+import copy
 from pathlib import Path
 
 import yaml
@@ -20,25 +20,25 @@ def find_config():
     if os.path.exists(etc_config):
         return etc_config
 
-    # Return default location (will be created if doesn't exist)
-    return "config.yaml"
+    return None
 
 def load_config(config_path):
     """Load configuration from YAML file, merging with defaults"""
-    config = DEFAULTS.copy()
+    config = copy.deepcopy(DEFAULTS)
 
-    if os.path.exists(config_path):
-        try:
-            with open(config_path, 'r') as f:
-                user_config = yaml.safe_load(f)
-                if user_config:
-                    # Deep merge user config with defaults
-                    config = _deep_merge(config, user_config)
-        except Exception as e:
-            print(f"Warning: Failed to load config from {config_path}: {e}")
-            print("Using default configuration")
-    else:
-        print(f"Info: Config file {config_path} not found, using defaults")
+    if config_path is None:
+        return config
+
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"Configuration file not found: {config_path}")
+
+    try:
+        with open(config_path, 'r', encoding='utf-8') as f:
+            user_config = yaml.safe_load(f)
+            if user_config:
+                config = _deep_merge(config, user_config)
+    except yaml.YAMLError as e:
+        raise ValueError(f"Invalid YAML in configuration file {config_path}: {e}") from e
 
     return config
 
@@ -50,6 +50,22 @@ def _deep_merge(base, update):
         else:
             base[key] = value
     return base
+
+def save_config(config_path, updates):
+    """Merge updates into a YAML configuration file and save it atomically."""
+    config = {}
+    if os.path.exists(config_path):
+        with open(config_path, 'r', encoding='utf-8') as f:
+            config = yaml.safe_load(f) or {}
+
+    config = _deep_merge(config, updates)
+    path = Path(config_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    temporary = path.with_name(f".{path.name}.tmp")
+    with open(temporary, 'w', encoding='utf-8') as f:
+        yaml.safe_dump(config, f, default_flow_style=False, sort_keys=False)
+    os.replace(temporary, path)
 
 DEFAULTS = {
     "server": {
@@ -94,6 +110,17 @@ DEFAULTS = {
     },
     "monitoring": {
         "enabled": False,
+        "infrastructure": {
+            "enabled": False,
+            "interval": 60,
+            "disk_paths": [],
+        },
+        "processes": {
+            "enabled": False,
+            "include_command_line": False,
+            "max_processes": 5000,
+            "max_connections": 10000,
+        },
         "services": {
             "enabled": False,
             "monitored_services": [],

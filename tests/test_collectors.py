@@ -112,6 +112,22 @@ class TestFileLogCollector:
         events = collector.collect()
         assert len(events) == 50
 
+    def test_json_events_beyond_batch_limit_are_not_lost(self, collector, tmp_path):
+        log = tmp_path / "batch.json"
+        log.write_text(json.dumps([{"id": str(i)} for i in range(3)]), encoding="utf-8")
+        item = {
+            "path": str(log),
+            "type": "file",
+            "start_position": "beginning",
+            "max_lines_per_cycle": 2,
+        }
+        collector.cfg["items"] = [item]
+
+        assert [event["raw_payload"]["id"] for event in collector.collect()] == ["1", "2"]
+
+        item["max_lines_per_cycle"] = 3
+        assert [event["raw_payload"]["id"] for event in collector.collect()] == ["0"]
+
     def test_skips_disabled_item(self, collector, tmp_path):
         log = tmp_path / "skip.log"
         log.write_text("data\n", encoding="utf-8")
@@ -129,7 +145,11 @@ class TestFileLogCollector:
         d.mkdir()
         (d / "a.log").write_text("aaa\n", encoding="utf-8")
         (d / "b.log").write_text("bbb\n", encoding="utf-8")
-        collector.cfg["items"] = [{"path": str(d), "type": "directory"}]
+        collector.cfg["items"] = [{
+            "path": str(d),
+            "type": "directory",
+            "start_position": "beginning",
+        }]
         events = collector.collect()
         assert len(events) == 2
 

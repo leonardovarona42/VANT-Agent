@@ -447,15 +447,16 @@ def run_with_stop(config_path, stop_event):
                 logger.warning("upsert_source failed agent_id=%s error=%s", agent_id, exc)
         else:
             logger.error("agent has no individual auth token; skipping log source registration")
-        try:
-            from vant.modules.screen.service import ScreenCaptureService
-            screen_service = ScreenCaptureService(cfg, client, agent_id, logger)
-            logger.info("screen.service initialized")
-        except Exception as e:
-            logger.warning("screen.service init error=%s", e)
+        if agent_authenticated:
+            try:
+                from vant.modules.screen.service import ScreenCaptureService
+                screen_service = ScreenCaptureService(cfg, client, agent_id, logger)
+                logger.info("screen.service initialized")
+            except Exception as e:
+                logger.warning("screen.service init error=%s", e)
 
         dlp_cfg = cfg.get("dlp", cfg.get("aegis_dlp", {}))
-        if dlp_cfg.get("enabled", True):
+        if agent_authenticated and dlp_cfg.get("enabled", True):
             try:
                 dlp_thread = threading.Thread(
                     target=_dlp_scanner_thread,
@@ -466,6 +467,8 @@ def run_with_stop(config_path, stop_event):
                 dlp_thread.start()
             except Exception as e:
                 logger.warning("dlp.thread start error=%s", e)
+        elif dlp_cfg.get("enabled", True):
+            logger.warning("DLP scanner skipped: no authenticated agent token")
         for c in collectors:
             try:
                 client.upsert_source({

@@ -64,8 +64,9 @@ class VantClient:
     def _headers(self, include_bootstrap=False):
         """Build headers without reusing the bootstrap secret as workload auth."""
         h = {"Content-Type": "application/json"}
-        if include_bootstrap and self.service_secret:
-            h["X-Service-Secret"] = self.service_secret
+        if include_bootstrap:
+            if self.service_secret:
+                h["X-Service-Secret"] = self.service_secret
         elif self.token:
             h["Authorization"] = f"Bearer {self.token}"
         return h

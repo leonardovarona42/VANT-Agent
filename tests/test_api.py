@@ -93,11 +93,12 @@ class TestVantClientUrls:
 
     def test_upsert_source_includes_source_field(self, client, mocker):
         mock_post = mocker.patch.object(client, "_post")
-        client.upsert_source({"source_id": "test", "source_type": "file_log"})
+        client.upsert_source({"agent_id": "agent-1", "source_id": "agent-1-file_log", "source_type": "file_log"})
         mock_post.assert_called_once()
         url, payload = mock_post.call_args[0]
         assert "/logs/api/agent/sources/" in url
-        assert payload["source_id"] == "test"
+        assert payload["source_id"] == "agent-1-file_log"
+        assert payload["agent_id"] == "agent-1"
 
     def test_send_heartbeat_without_ip(self, client, mocker):
         mock_post = mocker.patch.object(client, "_post")

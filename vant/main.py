@@ -107,7 +107,8 @@ def run_tray_mode(config_path):
     sys.exit(app.exec())
 
 
-def build_collectors(cfg, logger):
+def build_collectors(cfg, logger=None):
+    logger = logger or logging.getLogger("vant-agent")
     collectors = []
     collectors_cfg = cfg.get("collectors", {})
     agent_cfg = cfg.get("agent", {})

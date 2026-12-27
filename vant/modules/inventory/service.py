@@ -2,6 +2,7 @@ import json
 import os
 import platform
 import socket
+import tempfile
 import time
 from pathlib import Path
 
@@ -21,14 +22,23 @@ class InventoryService:
         self._load_state()
 
     def _get_state_dir(self):
-        return Path(os.path.dirname(self.config.get("_config_path", "."))) / ".vant_state"
+        state_dir = Path(os.path.dirname(self.config.get("_config_path", "."))) / ".vant_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            state_dir.chmod(0o700)
+        except OSError:
+            pass
+        return state_dir
 
     def _load_state(self):
         state_file = self._state_dir / "inventory_state.json"
-        self._state_dir.mkdir(parents=True, exist_ok=True)
         if state_file.exists():
             try:
                 self._state = json.loads(state_file.read_text(encoding="utf-8"))
+                try:
+                    state_file.chmod(0o600)
+                except OSError:
+                    pass
             except Exception:
                 self._state = {}
         else:
@@ -36,7 +46,27 @@ class InventoryService:
 
     def _save_state(self):
         state_file = self._state_dir / "inventory_state.json"
-        state_file.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".inventory_state.",
+            suffix=".tmp",
+            dir=str(self._state_dir),
+        )
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(self._state, stream, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, state_file)
+            try:
+                state_file.chmod(0o600)
+            except OSError:
+                pass
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @property
     def config_version(self):

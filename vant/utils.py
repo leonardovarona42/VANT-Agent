@@ -86,10 +86,25 @@ def _get_local_ips():
 
 
 def detect_host():
+    """Resolve the primary host IP deterministically, then use the route socket."""
     hostname = socket.gethostname()
-    ips = _get_local_ips()
-    ip = ips[0] if ips else ""
-    return hostname, ip
+    try:
+        resolved = socket.gethostbyname(hostname)
+        if resolved and not resolved.startswith("127."):
+            return hostname, resolved
+    except Exception:
+        pass
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(3)
+            sock.connect(("8.8.8.8", 80))
+            resolved = sock.getsockname()[0]
+            if resolved and not resolved.startswith("127."):
+                return hostname, resolved
+    except Exception:
+        pass
+    return hostname, ""
 
 
 def get_current_ips():
@@ -189,7 +204,8 @@ def detect_os():
 
 def get_mac_address():
     import platform
-    if platform.system() == "Windows":
+    system = platform.system()
+    if system == "Windows":
         try:
             out = check_output_hidden(
                 ["powershell", "-NoProfile", "-Command",
@@ -206,7 +222,7 @@ def get_mac_address():
             return ":".join(["{:02x}".format((mac >> i) & 0xff).upper() for i in range(0, 8 * 6, 8)][::-1])
         except Exception:
             pass
-    else:
+    elif system == "Linux":
         try:
             for iface in os.listdir("/sys/class/net"):
                 if iface == "lo":

@@ -31,7 +31,8 @@ class TestVantClientAuth:
     def test_service_secret_header(self, sample_config_dict):
         sample_config_dict["server"]["service_secret"] = "service-secret"
         c = VantClient(sample_config_dict)
-        assert c._headers()["X-Service-Secret"] == "service-secret"
+        assert "X-Service-Secret" not in c._headers()  # bootstrap only (#9/#17)
+        assert c._headers(include_bootstrap=True)["X-Service-Secret"] == "service-secret"
 
     def test_no_auth(self, client):
         assert "Authorization" not in client._headers()
@@ -39,6 +40,7 @@ class TestVantClientAuth:
 
 class TestVantClientUrls:
     def test_ingest_logs_empty_batch(self, client):
+        client.set_token("tok")
         result = client.ingest_logs([])
         assert result == {"ok": True, "inserted": 0}
 
@@ -81,6 +83,7 @@ class TestVantClientUrls:
         assert payload["status"] == "completed"
 
     def test_ingest_logs_sends_post(self, client, mocker):
+        client.set_token("tok")
         mock_post = mocker.patch.object(client, "_post")
         mock_post.return_value.json.return_value = {"ok": True, "inserted": 3}
         events = [{"event": "test"}]

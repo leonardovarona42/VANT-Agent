@@ -61,18 +61,23 @@ class VantClient:
     def set_token(self, token):
         self.token = token
 
-    def _headers(self):
+    def _headers(self, include_bootstrap=False):
+        """Bootstrap secret only for enrollment; telemetry uses agent token (#9/#17)."""
         h = {"Content-Type": "application/json"}
-        if self.service_secret:
+        if include_bootstrap and self.service_secret:
             h["X-Service-Secret"] = self.service_secret
-        if self.token:
+        elif self.token:
             h["Authorization"] = f"Bearer {self.token}"
         return h
 
-    def _post(self, url, payload, timeout=None):
+    @property
+    def enrolled(self):
+        return bool(self.token)
+
+    def _post(self, url, payload, timeout=None, include_bootstrap=False):
         try:
             return self._session.post(
-                url, json=payload, headers=self._headers(),
+                url, json=payload, headers=self._headers(include_bootstrap=include_bootstrap),
                 timeout=timeout or self.timeout, verify=self.verify,
                 cert=self.cert_pair,
             )
@@ -98,10 +103,10 @@ class VantClient:
             raise
 
     def register_with_auth(self, data):
-        return self._post(f"{self.base_url}/auth/api/agent/register/", data)
+        return self._post(f"{self.base_url}/auth/api/agent/register/", data, include_bootstrap=True)
 
     def register_agent(self, data):
-        return self._post(f"{self.base_url}/inventory/api/register/", data)
+        return self._post(f"{self.base_url}/inventory/api/register/", data, include_bootstrap=True)
 
     def send_heartbeat(self, agent_id, ip_address=None, config_version=0):
         payload = {"agent_id": agent_id, "config_version": config_version}
@@ -116,6 +121,11 @@ class VantClient:
             "software": software or [],
         }
         return self._post(f"{self.base_url}/inventory/api/inventory/submit/", payload, timeout=60)
+
+    def pull_commands(self, agent_id):
+        if not self.enrolled:
+            raise PermissionError("agent not enrolled: refusing command pull (fail-closed)")
+        return self._post(f"{self.base_url}/inventory/api/commands/pull/", {"agent_id": agent_id})
 
     def send_command_result(self, command_id, status, result=None, error=""):
         payload = {
@@ -135,6 +145,8 @@ class VantClient:
         return self._post(f"{self.base_url}/inventory/api/processes/upload/", payload, timeout=30)
 
     def ingest_logs(self, events):
+        if not self.enrolled:
+            raise PermissionError("agent not enrolled: refusing telemetry (fail-closed)")
         if not events:
             return {"ok": True, "inserted": 0}
         resp = self._post(f"{self.base_url}/logs/api/ingest/bulk/", {"events": events}, timeout=30)

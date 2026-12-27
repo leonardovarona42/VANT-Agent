@@ -428,23 +428,23 @@ def run_with_stop(config_path, stop_event):
                     logger.error("failed to persist bootstrap credential removal: %s", exc)
         logger.info("agent registered id=%s has_token=%s", agent_id, bool(auth_token))
         if auth_token:
-            for collector in collectors:
-                try:
-                    client.upsert_source({
-                        "agent_id": agent_id,
-                        "source_id": f"{agent_id}-{collector.source_type}",
-                        "source_type": collector.source_type,
+            try:
+                client.upsert_source({
+                    "agent_id": agent_id,
+                    "source_id": agent_id,
+                    "source_type": "agent_filelog",
+                    "host_name": agent_cfg.get("host_name", ""),
+                    "host_ip": agent_cfg.get("host_ip", ""),
+                    "enabled": True,
+                    "meta": {
                         "host_name": agent_cfg.get("host_name", ""),
                         "host_ip": agent_cfg.get("host_ip", ""),
-                        "enabled": True,
-                        "meta": {
-                            "host_name": agent_cfg.get("host_name", ""),
-                            "host_ip": agent_cfg.get("host_ip", ""),
-                            "agent_version": AGENT_VERSION,
-                        },
-                    })
-                except Exception as exc:
-                    logger.warning("upsert_source failed source_type=%s error=%s", collector.source_type, exc)
+                        "agent_version": AGENT_VERSION,
+                        "collector_types": [collector.source_type for collector in collectors],
+                    },
+                })
+            except Exception as exc:
+                logger.warning("upsert_source failed agent_id=%s error=%s", agent_id, exc)
         else:
             logger.error("agent has no individual auth token; skipping log source registration")
         try:

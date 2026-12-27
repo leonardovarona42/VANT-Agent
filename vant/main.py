@@ -421,6 +421,7 @@ def run_with_stop(config_path, stop_event):
                         "source_id": f"{agent_id}-{collector.source_type}",
                         "source_type": collector.source_type,
                         "host_name": agent_cfg.get("host_name", ""),
+                        "host_ip": agent_cfg.get("host_ip", ""),
                         "enabled": True,
                         "meta": {
                             "host_name": agent_cfg.get("host_name", ""),

@@ -51,6 +51,12 @@ class VantClient:
 
         self.token = cfg.get("_auth_token", "") or server.get("auth_token", "")
         self.service_secret = server.get("service_secret", "")
+        self.tenant_id = str(
+            (cfg.get("commands", {}) or {}).get("tenant_id")
+            or cfg.get("agent", {}).get("tenant_id")
+            or server.get("tenant_id")
+            or ""
+        )
 
         self._session = requests.Session()
         retry = Retry(total=3, backoff_factor=0.5, status_forcelist=[502, 503, 504])
@@ -68,6 +74,8 @@ class VantClient:
             h["X-Service-Secret"] = self.service_secret
         elif self.token:
             h["Authorization"] = f"Bearer {self.token}"
+        if self.tenant_id:
+            h["X-Tenant-ID"] = self.tenant_id
         return h
 
     @property
@@ -125,14 +133,35 @@ class VantClient:
     def pull_commands(self, agent_id):
         if not self.enrolled:
             raise PermissionError("agent not enrolled: refusing command pull (fail-closed)")
-        return self._post(f"{self.base_url}/inventory/api/commands/pull/", {"agent_id": agent_id})
+        """POST /inventory/api/commands/pull/ -> {commands: [...]}.
+
+        Each command: {command_id, command_type, payload, created_at}.
+        Governance (allowlist, expiry, dedup, consent) lives in
+        vant.modules.commands; this is only the transport.
+        """
+        return self._post(
+            f"{self.base_url}/inventory/api/commands/pull/",
+            {"agent_id": agent_id},
+        )
 
     def send_command_result(self, command_id, status, result=None, error=""):
+        # Server statuses: pending/sent/received/completed/failed/cancelled.
+        # Internal accepted/running map to received; rejected/expired map
+        # to failed with the structured error preserved (contract gap:
+        # server has no rejected/expired states, see docs/COMMANDS.md).
+        from vant.modules.commands.executor import map_server_status
+        import json as _json
+
+        result = dict(result or {})
+        result.setdefault("internal_status", status)
+        if isinstance(error, dict):
+            result.setdefault("error_code", error.get("code"))
+            error = _json.dumps(error, sort_keys=True)
         payload = {
             "command_id": command_id,
-            "status": status,
-            "result": result or {},
-            "error": error,
+            "status": map_server_status(status),
+            "result": result,
+            "error": error or "",
         }
         return self._post(f"{self.base_url}/inventory/api/command-result/", payload)
 

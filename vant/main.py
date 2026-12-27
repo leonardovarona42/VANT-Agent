@@ -399,6 +399,9 @@ def run_with_stop(config_path, stop_event):
     screen_service = None
     dlp_thread = None
     watchdog_thread = None
+    commands_thread = None
+    commands_enabled = (cfg.get("commands", {}) or {}).get("enabled") is True
+    command_exit = {"reason": None}
 
     logger.info(
         "agent.starting version=%s host=%s ip=%s interval=%ss collectors=%s",
@@ -477,6 +480,11 @@ def run_with_stop(config_path, stop_event):
         logger.info("checking for pending config commands...")
         try:
             hb_data = inv_service.heartbeat(client, logger)
+            if hb_data and commands_enabled:
+                # Governed poller is the sole command path when enabled;
+                # heartbeat commands are not executed a second time.
+                logger.info("commands.enabled: heartbeat commands delegated to poller")
+                hb_data = None
             if hb_data:
                 result = hb_service.process_commands(hb_data, inv_service, client, logger, config_path, logger, screen_service=screen_service)
                 if result == "reload":
@@ -504,6 +512,35 @@ def run_with_stop(config_path, stop_event):
             name="watchdog"
         )
         watchdog_thread.start()
+
+        if commands_enabled:
+            try:
+                from vant.modules.commands.poller import CommandPoller
+
+                def _on_command_action(action):
+                    if action in ("restart", "stop"):
+                        command_exit["reason"] = action
+                        stop_event.set()
+                    elif action == "reload":
+                        logger.info("commands.push_config applied; reload on next cycle")
+
+                poller = CommandPoller(
+                    cfg, client, agent_id=agent_id, logger_=logger,
+                    on_action=_on_command_action,
+                    screen_service=screen_service,
+                    inventory_service=inv_service,
+                    config_path=config_path,
+                )
+                commands_thread = threading.Thread(
+                    target=poller.run, args=(stop_event,), daemon=True,
+                    name="commands-poller",
+                )
+                commands_thread.start()
+                logger.info("commands.poller thread started dry_run=%s",
+                            poller.executor.dry_run)
+            except Exception as e:
+                # Fail closed: no poller, no command execution.
+                logger.warning("commands.poller init failed (fail-closed): %s", e)
 
     exit_reason = None
     cycle = 0
@@ -632,6 +669,8 @@ def run_with_stop(config_path, stop_event):
             if inv_service and inv_service.agent_id:
                 try:
                     hb_data = inv_service.heartbeat(client, logger)
+                    if hb_data and commands_enabled:
+                        hb_data = None  # governed poller owns commands
                     if hb_data:
                         result = hb_service.process_commands(hb_data, inv_service, client, logger, config_path, logger, screen_service=screen_service)
                         if result == "reload":
@@ -659,6 +698,8 @@ def run_with_stop(config_path, stop_event):
             logger.exception("agent.loop crashed error=%s", e)
             sleep_with_stop(stop_event, 5)
 
+    if exit_reason is None and command_exit["reason"]:
+        exit_reason = command_exit["reason"]
     if screen_service:
         screen_service.stop()
     if cti_service:

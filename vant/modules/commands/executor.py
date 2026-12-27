@@ -1,0 +1,565 @@
+"""Governed SOAR/EDR command executor (agent issues #13, #6, server #32).
+
+Governance rules enforced here, regardless of what the server sends:
+
+* Allowlist of command types. ``run_script`` and every shell-like type are
+  *always* rejected; local config can only narrow the allowlist, never add
+  a type the agent does not implement as a governed handler.
+* Payloads are schema-validated per type (size-capped, unknown/forbidden
+  keys rejected). No payload string is ever passed to a shell.
+* Expiry: ``created_at`` + TTL. Missing/invalid/future timestamps fail
+  closed. A payload ``expires_at`` may shorten, never extend, the TTL.
+* Tenant/agent binding: if the payload carries ``tenant_id``/``agent_id``
+  they must match local config.
+* Destructive actions (restart/stop/push_config/block_ip/screen share)
+  are simulated while ``commands.dry_run`` is true (the default).
+* Screen sharing additionally requires explicit *local* consent in config
+  (``screen_share.consent_granted: true``); a remote command can never
+  grant consent, and ``push_config`` cannot modify consent/commands/server
+  sections. Stopping a share is always allowed.
+* ``update_agent`` is rejected until signed update packages exist server
+  side (see docs/COMMANDS.md, contract gaps).
+
+Internal statuses are richer than the server's; ``to_server_payload`` maps
+accepted/running -> received and rejected/expired -> failed, preserving the
+internal status and a structured error in the result for audit.
+"""
+import json
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from vant.modules.commands.firewall import (
+    FirewallValidationError,
+    default_adapter,
+    validate_block_request,
+)
+
+logger = logging.getLogger("vant-agent.commands")
+
+# Types with a governed handler in this module.
+KNOWN_TYPES = {
+    "update_inventory",
+    "collect_processes",
+    "collect_logs",
+    "list_services",
+    "list_apt_updates",
+    "push_config",
+    "restart_agent",
+    "stop_agent",
+    "update_agent",
+    "start_screen_share",
+    "stop_screen_share",
+    "block_ip",
+    "unblock_ip",
+}
+
+# Never executed, even if local config tries to allowlist them.
+FORBIDDEN_TYPES = {
+    "run_script", "run_command", "shell", "exec", "execute", "powershell",
+    "cmd", "bash", "sh", "script", "eval",
+}
+
+READ_ONLY_TYPES = {
+    "update_inventory", "collect_processes", "list_services", "list_apt_updates",
+}
+DESTRUCTIVE_TYPES = {
+    "push_config", "restart_agent", "stop_agent", "block_ip", "unblock_ip",
+    "start_screen_share",
+}
+
+SERVER_STATUS_MAP = {
+    "pending": "pending",
+    "sent": "sent",
+    "received": "received",
+    "accepted": "received",
+    "running": "received",
+    "completed": "completed",
+    "failed": "failed",
+    "rejected": "failed",
+    "expired": "failed",
+    "cancelled": "cancelled",
+}
+
+_METADATA_KEYS = {
+    "reason", "incident_id", "approval_id", "requested_by", "tenant_id",
+    "agent_id", "expires_at", "ttl_seconds",
+}
+_ALLOWED_KEYS = {
+    "update_inventory": set(),
+    "collect_processes": set(),
+    "collect_logs": {"max_lines"},
+    "list_services": set(),
+    "list_apt_updates": set(),
+    "push_config": {"config"},
+    "restart_agent": set(),
+    "stop_agent": set(),
+    "update_agent": {"version"},
+    "start_screen_share": {"duration_seconds"},
+    "stop_screen_share": set(),
+    "block_ip": {"target", "ip", "cidr", "direction", "protocol", "port"},
+    "unblock_ip": {"target", "ip", "cidr", "direction", "protocol", "port", "rule_name"},
+}
+_FORBIDDEN_PAYLOAD_KEYS = {
+    "script", "command", "cmd", "shell", "powershell", "exec", "code",
+    "password", "secret", "token", "auth_token", "service_secret",
+}
+_PUSH_CONFIG_SECTIONS = {"inventory", "collectors", "dlp", "agent", "monitoring", "logging"}
+_MAX_PAYLOAD_BYTES = 64 * 1024
+_CLOCK_SKEW_SECONDS = 300
+
+
+def map_server_status(status):
+    return SERVER_STATUS_MAP.get(str(status), "failed")
+
+
+@dataclass
+class CommandOutcome:
+    command_id: str
+    command_type: str
+    status: str  # completed | failed | rejected | expired
+    result: dict = field(default_factory=dict)
+    error: dict = None  # {code, message, retryable}
+
+    @property
+    def action(self):
+        """Lifecycle signal for main: 'restart' | 'stop' | 'reload' | None."""
+        return self.result.get("action")
+
+    def to_server_payload(self):
+        result = dict(self.result)
+        result.setdefault("internal_status", self.status)
+        if self.error:
+            result.setdefault("error_code", self.error.get("code"))
+        return {
+            "command_id": self.command_id,
+            "status": map_server_status(self.status),
+            "result": result,
+            "error": json.dumps(self.error, sort_keys=True) if self.error else "",
+        }
+
+
+class _Reject(Exception):
+    def __init__(self, code, message, status="rejected"):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+def _parse_timestamp(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    return None
+
+
+def screen_consent_granted(config):
+    """Explicit local consent only: the literal boolean True in config."""
+    for section in ("screen_share", "screen"):
+        cfg = config.get(section, {}) or {}
+        if cfg.get("consent_granted") is True:
+            return True
+    return False
+
+
+class CommandExecutor:
+    def __init__(
+        self,
+        config,
+        logger_=None,
+        screen_service=None,
+        inventory_service=None,
+        client=None,
+        config_path=None,
+        handlers=None,
+        firewall_adapter=None,
+        state_store=None,
+        clock=None,
+        audit=None,
+    ):
+        self.config = config or {}
+        self.logger = logger_ or logger
+        self.screen_service = screen_service
+        self.inventory_service = inventory_service
+        self.client = client
+        self.config_path = config_path
+        self.handlers = handlers or {}
+        self.state_store = state_store
+        self._clock = clock or time.time
+        self._audit = audit
+        self._screen_timer = None
+
+        cmd_cfg = self.config.get("commands", {}) or {}
+        self.dry_run = cmd_cfg.get("dry_run", True) is not False
+        self.ttl_seconds = int(cmd_cfg.get("command_ttl_seconds", 900))
+        configured = cmd_cfg.get("allowed_types") or []
+        if configured:
+            # Local config may only narrow the governed set.
+            self.allowed_types = {str(t) for t in configured} & KNOWN_TYPES
+        else:
+            self.allowed_types = set(KNOWN_TYPES)
+
+        fw_cfg = cmd_cfg.get("firewall", {}) or {}
+        self.firewall_max_ttl = int(fw_cfg.get("max_ttl_seconds", 86400))
+        allow_real = (not self.dry_run) and fw_cfg.get("allow_real") is True
+        self.firewall = firewall_adapter or default_adapter(
+            allow_real=allow_real, clock=self._clock
+        )
+        if firewall_adapter is not None and not allow_real:
+            # An injected adapter still cannot go real without both opt-ins.
+            self.firewall.allow_real = False
+
+        screen_cfg = self.config.get("screen_share", {}) or {}
+        self.screen_max_duration = min(
+            int(screen_cfg.get("max_duration_seconds", 900)), 3600
+        )
+
+    # -- helpers ---------------------------------------------------------
+    @property
+    def tenant_id(self):
+        cmd_cfg = self.config.get("commands", {}) or {}
+        return str(
+            cmd_cfg.get("tenant_id")
+            or self.config.get("agent", {}).get("tenant_id")
+            or self.config.get("server", {}).get("tenant_id")
+            or ""
+        )
+
+    @property
+    def agent_id(self):
+        return str(
+            self.config.get("agent", {}).get("id")
+            or self.config.get("_agent_id")
+            or getattr(self.inventory_service, "agent_id", "")
+            or ""
+        )
+
+    def _audit_log(self, event, **fields):
+        self.logger.info("command.audit event=%s %s", event,
+                         " ".join(f"{k}={v}" for k, v in sorted(fields.items())))
+        if self._audit:
+            try:
+                self._audit(event, fields)
+            except Exception:
+                pass
+
+    def _check_expiry(self, command, payload, now):
+        created = _parse_timestamp(command.get("created_at"))
+        if created is None:
+            raise _Reject("invalid_created_at",
+                          "created_at missing or unparseable; failing closed",
+                          status="expired")
+        if created > now + _CLOCK_SKEW_SECONDS:
+            raise _Reject("created_at_in_future",
+                          "created_at is in the future beyond clock skew",
+                          status="expired")
+        deadline = created + self.ttl_seconds
+        payload_expiry = _parse_timestamp(payload.get("expires_at"))
+        if payload_expiry is not None:
+            deadline = min(deadline, payload_expiry)
+        if now > deadline:
+            raise _Reject("command_expired",
+                          f"command expired at {int(deadline)} (ttl={self.ttl_seconds}s)",
+                          status="expired")
+
+    def _validate_payload(self, command_type, payload):
+        if payload is None:
+            payload = {}
+        if not isinstance(payload, dict):
+            raise _Reject("invalid_payload", "payload must be an object")
+        try:
+            size = len(json.dumps(payload).encode("utf-8"))
+        except (TypeError, ValueError):
+            raise _Reject("invalid_payload", "payload is not JSON-serializable")
+        if size > _MAX_PAYLOAD_BYTES:
+            raise _Reject("payload_too_large", f"payload exceeds {_MAX_PAYLOAD_BYTES} bytes")
+
+        def scan(obj):
+            if isinstance(obj, dict):
+                for key, val in obj.items():
+                    if str(key).lower() in _FORBIDDEN_PAYLOAD_KEYS:
+                        raise _Reject("forbidden_payload_key",
+                                      f"payload key not allowed: {key}")
+                    scan(val)
+            elif isinstance(obj, list):
+                for item in obj:
+                    scan(item)
+
+        # push_config values are scanned separately (section-aware); the
+        # generic forbidden-key scan still applies inside them.
+        scan(payload)
+
+        allowed = _ALLOWED_KEYS.get(command_type, set()) | _METADATA_KEYS
+        unknown = set(payload) - allowed
+        if unknown:
+            raise _Reject("unknown_payload_keys",
+                          f"unknown payload keys for {command_type}: {sorted(unknown)}")
+        for key in ("reason", "incident_id", "approval_id", "requested_by"):
+            if key in payload and not isinstance(payload[key], str):
+                raise _Reject("invalid_payload", f"{key} must be a string")
+        return payload
+
+    def _check_binding(self, payload):
+        tenant = payload.get("tenant_id")
+        if tenant is not None and str(tenant) != self.tenant_id:
+            raise _Reject("tenant_mismatch", "command tenant does not match local tenant")
+        agent = payload.get("agent_id")
+        if agent is not None and self.agent_id and str(agent) != self.agent_id:
+            raise _Reject("agent_mismatch", "command agent does not match this agent")
+
+    # -- main entry --------------------------------------------------------
+    def execute(self, command):
+        if not isinstance(command, dict):
+            return CommandOutcome("", "", "rejected", {},
+                                  {"code": "invalid_command",
+                                   "message": "command must be an object",
+                                   "retryable": False})
+        command_id = str(command.get("command_id") or "")
+        command_type = str(command.get("command_type") or "")
+        try:
+            if not command_id:
+                raise _Reject("missing_command_id", "command_id is required")
+            if command_type in FORBIDDEN_TYPES:
+                raise _Reject("forbidden_command_type",
+                              f"{command_type} is never executed by the agent")
+            if command_type not in KNOWN_TYPES:
+                raise _Reject("unknown_command_type",
+                              f"unknown command type: {command_type or '<empty>'}")
+            if command_type not in self.allowed_types:
+                raise _Reject("command_type_not_allowed",
+                              f"{command_type} disabled by local allowlist")
+            payload = self._validate_payload(command_type, command.get("payload"))
+            self._check_binding(payload)
+            self._check_expiry(command, payload, self._clock())
+            result = self._dispatch(command_type, payload)
+            outcome = CommandOutcome(command_id, command_type, "completed", result)
+        except _Reject as rej:
+            outcome = CommandOutcome(
+                command_id, command_type, rej.status, {},
+                {"code": rej.code, "message": rej.message, "retryable": False},
+            )
+        except Exception as exc:  # handler failure: report, never crash poller
+            self.logger.exception("command.handler_failed type=%s id=%s",
+                                  command_type, command_id)
+            outcome = CommandOutcome(
+                command_id, command_type, "failed", {},
+                {"code": "handler_error", "message": str(exc)[:500],
+                 "retryable": True},
+            )
+        self._audit_log("executed", command_id=command_id, type=command_type,
+                        status=outcome.status, dry_run=self.dry_run)
+        return outcome
+
+    def _dispatch(self, command_type, payload):
+        # Injected handlers may only serve read-only types; destructive
+        # actions always go through the governed paths below so a handler
+        # can never bypass consent, firewall validation or dry-run.
+        handler = self.handlers.get(command_type)
+        if handler is not None and command_type in READ_ONLY_TYPES | {"collect_logs"}:
+            return handler(payload) or {"status": "ok"}
+
+        if command_type in READ_ONLY_TYPES:
+            return self._read_only(command_type, payload)
+        if command_type == "collect_logs":
+            raise _Reject("not_implemented",
+                          "collect_logs has no governed handler yet; "
+                          "refusing to fake success")
+        if command_type == "update_agent":
+            raise _Reject("unsigned_update_refused",
+                          "update_agent requires signed packages and server "
+                          "approval workflow (contract gap); not executed")
+        if command_type in ("restart_agent", "stop_agent"):
+            action = "restart" if command_type == "restart_agent" else "stop"
+            if self.dry_run:
+                return self._simulate(command_type, payload)
+            return {"status": "ok", "action": action}
+        if command_type == "push_config":
+            return self._push_config(payload)
+        if command_type in ("block_ip", "unblock_ip"):
+            return self._firewall(command_type, payload)
+        if command_type == "start_screen_share":
+            return self._screen_start(payload)
+        if command_type == "stop_screen_share":
+            return self._screen_stop(payload)
+        raise _Reject("unknown_command_type", command_type)  # unreachable
+
+    def _simulate(self, command_type, payload):
+        result = {"status": "simulated", "dry_run": True, "command_type": command_type}
+        if command_type in ("block_ip", "unblock_ip"):
+            # Validate + build the plan even when simulating.
+            return self._firewall(command_type, payload)
+        if command_type == "start_screen_share":
+            return self._screen_start(payload)
+        if command_type == "push_config":
+            self._validate_push_config(payload)
+        return result
+
+    # -- read-only handlers --------------------------------------------------
+    def _heartbeat_helpers(self):
+        from vant.modules.heartbeat.service import HeartbeatService
+        return HeartbeatService(self.config, self.logger)
+
+    def _read_only(self, command_type, payload):
+        if command_type == "update_inventory":
+            if not self.inventory_service:
+                raise _Reject("handler_unavailable", "inventory service unavailable")
+            self.inventory_service.collect_and_submit(self.client, self.logger)
+            return {"status": "ok"}
+        if command_type == "collect_processes":
+            result = self._heartbeat_helpers()._collect_processes()
+            if result.get("collector_status") == "disabled":
+                return {"status": "disabled", "process_count": 0}
+            if self.inventory_service and getattr(self.inventory_service, "agent_id", None):
+                self.inventory_service.upload_processes(
+                    self.client, self.inventory_service.agent_id, result, self.logger
+                )
+            return {"status": "ok", "process_count": len(result.get("processes", [])),
+                    "connection_count": len(result.get("connections", []))}
+        if command_type == "list_services":
+            return self._heartbeat_helpers()._list_services()
+        if command_type == "list_apt_updates":
+            return self._heartbeat_helpers()._list_apt_updates()
+        raise _Reject("unknown_command_type", command_type)
+
+    # -- push_config ---------------------------------------------------------
+    def _validate_push_config(self, payload):
+        config_data = payload.get("config")
+        if not isinstance(config_data, dict) or not config_data:
+            raise _Reject("invalid_payload", "push_config requires a non-empty config object")
+        bad_sections = set(config_data) - _PUSH_CONFIG_SECTIONS
+        if bad_sections:
+            # server/commands/screen_share consent are local-only: a remote
+            # command must not repoint the agent or grant itself consent.
+            raise _Reject("forbidden_config_section",
+                          f"sections not remotely configurable: {sorted(bad_sections)}")
+        return config_data
+
+    def _push_config(self, payload):
+        config_data = self._validate_push_config(payload)
+        if self.dry_run:
+            return {"status": "simulated", "dry_run": True,
+                    "sections": sorted(config_data)}
+        if not self.config_path:
+            raise _Reject("handler_unavailable", "config path unknown; cannot apply")
+        self._heartbeat_helpers()._apply_config(config_data, self.config_path, self.logger)
+        return {"status": "applied", "sections": sorted(config_data), "action": "reload"}
+
+    # -- firewall ------------------------------------------------------------
+    def _firewall(self, command_type, payload):
+        try:
+            req = validate_block_request(payload, max_ttl=self.firewall_max_ttl)
+        except FirewallValidationError as exc:
+            raise _Reject("invalid_firewall_target", str(exc))
+        if command_type == "block_ip":
+            block = self.firewall.block(req, dry_run=self.dry_run)
+            if self.state_store is not None:
+                self.state_store.record_block(block["rule_name"], block)
+            self._audit_log("firewall_block", rule=block["rule_name"],
+                            target=block["target"], dry_run=block["dry_run"],
+                            expires_at=int(block["expires_at"]))
+            return {"status": "simulated" if block["dry_run"] else "blocked", **block}
+        # unblock_ip: rollback of a previous block (or explicit rule name).
+        rule_name = payload.get("rule_name")
+        if rule_name is not None and not (
+            isinstance(rule_name, str) and rule_name.startswith("vant-block-")
+        ):
+            raise _Reject("invalid_rule_name", "rule_name must be a vant-block-* rule")
+        result = self.firewall.unblock(req, rule_name=rule_name, dry_run=self.dry_run)
+        if self.state_store is not None:
+            self.state_store.remove_block(result["rule_name"])
+        self._audit_log("firewall_unblock", rule=result["rule_name"],
+                        target=result["target"], dry_run=result["dry_run"])
+        return {"status": "simulated" if result["dry_run"] else "unblocked", **result}
+
+    def expire_firewall_blocks(self, now=None):
+        """Rollback blocks whose TTL elapsed. Returns expired rule names."""
+        if self.state_store is None:
+            return []
+        expired = []
+        for rule_name, block in self.state_store.expired_blocks(now).items():
+            try:
+                req = validate_block_request(
+                    {"target": block["target"], "direction": block.get("direction", "both"),
+                     "protocol": block.get("protocol", "any"),
+                     "port": block.get("port"),
+                     "ttl_seconds": block.get("ttl_seconds", 3600)},
+                    max_ttl=self.firewall_max_ttl,
+                )
+                self.firewall.unblock(req, rule_name=rule_name, dry_run=self.dry_run)
+            except Exception as exc:
+                self.logger.warning("firewall.expire_failed rule=%s error=%s",
+                                    rule_name, exc)
+                continue
+            self.state_store.remove_block(rule_name)
+            expired.append(rule_name)
+            self._audit_log("firewall_block_expired", rule=rule_name,
+                            target=block.get("target"))
+        return expired
+
+    # -- screen sharing --------------------------------------------------------
+    def _screen_start(self, payload):
+        if not screen_consent_granted(self.config):
+            raise _Reject(
+                "screen_consent_missing",
+                "screen sharing requires explicit local consent "
+                "(screen_share.consent_granted: true); remote command cannot grant it",
+            )
+        duration = payload.get("duration_seconds", self.screen_max_duration)
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+            raise _Reject("invalid_payload", "duration_seconds must be a number")
+        duration = int(duration)
+        if duration <= 0 or duration > self.screen_max_duration:
+            raise _Reject("invalid_payload",
+                          f"duration_seconds must be in 1..{self.screen_max_duration}")
+        if self.dry_run:
+            self._audit_log("screen_share_simulated", duration_seconds=duration)
+            return {"status": "simulated", "dry_run": True,
+                    "duration_seconds": duration, "consent": "local"}
+        if self.screen_service is None:
+            raise _Reject("handler_unavailable", "screen service unavailable")
+        started = self.screen_service.start()
+        if started is False:
+            raise _Reject("screen_consent_missing",
+                          "screen service refused: local consent not granted")
+        self._audit_log("screen_share_started", duration_seconds=duration,
+                        indicator="active")
+        if self._screen_timer is not None:
+            self._screen_timer.cancel()
+        self._screen_timer = threading.Timer(duration, self._screen_auto_stop)
+        self._screen_timer.daemon = True
+        self._screen_timer.start()
+        return {"status": "screen_sharing_started", "duration_seconds": duration,
+                "consent": "local", "indicator": "active"}
+
+    def _screen_auto_stop(self):
+        self._audit_log("screen_share_auto_stop", reason="max_duration")
+        if self.screen_service is not None:
+            self.screen_service.stop()
+
+    def _screen_stop(self, payload):
+        # Stopping is always allowed, consent or not, dry-run or not.
+        if self._screen_timer is not None:
+            self._screen_timer.cancel()
+            self._screen_timer = None
+        was_active = bool(getattr(self.screen_service, "is_active", False))
+        if self.screen_service is not None:
+            self.screen_service.stop()
+        self._audit_log("screen_share_stopped", was_active=was_active)
+        return {"status": "screen_sharing_stopped", "was_active": was_active}

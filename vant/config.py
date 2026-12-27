@@ -100,6 +100,32 @@ DEFAULTS = {
         "enabled": True,
         "interval": 300,
     },
+    # Governed SOAR/EDR commands (#13/#6). Off by default; when enabled,
+    # destructive actions are simulated until dry_run is explicitly
+    # disabled locally, and polling fails closed without agent id,
+    # tenant id and auth token. See docs/COMMANDS.md.
+    "commands": {
+        "enabled": False,
+        "dry_run": True,
+        "tenant_id": "",
+        "poll_interval_seconds": 30,
+        "max_poll_interval_seconds": 600,
+        "command_ttl_seconds": 900,
+        "state_path": "",
+        # Empty = full governed allowlist; entries can only narrow it.
+        "allowed_types": [],
+        "firewall": {
+            # Real firewall changes additionally require dry_run: false.
+            "allow_real": False,
+            "max_ttl_seconds": 86400,
+        },
+    },
+    # Screen sharing (#32): consent is local-only and never grantable by
+    # a remote command or push_config.
+    "screen_share": {
+        "consent_granted": False,
+        "max_duration_seconds": 900,
+    },
     "dlp": {
         "enabled": True,
         "scan_paths": [],

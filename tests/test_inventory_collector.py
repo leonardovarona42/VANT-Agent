@@ -13,27 +13,27 @@ class TestSafeJsonCommand:
         assert safe_json_command("invalid_command_xyz") == []
 
     def test_returns_list_from_json_array(self, mocker):
-        mocker.patch("subprocess.check_output", return_value='[{"name": "test"}]')
+        mocker.patch("vant.modules.inventory.collector.run_hidden", return_value=mocker.MagicMock(stdout='[{"name": "test"}]'))
         result = safe_json_command("some command")
         assert result == [{"name": "test"}]
 
     def test_wraps_dict_in_list(self, mocker):
-        mocker.patch("subprocess.check_output", return_value='{"name": "test"}')
+        mocker.patch("vant.modules.inventory.collector.run_hidden", return_value=mocker.MagicMock(stdout='{"name": "test"}'))
         result = safe_json_command("some command")
         assert result == [{"name": "test"}]
 
     def test_handles_non_json_output(self, mocker):
-        mocker.patch("subprocess.check_output", return_value="not json")
+        mocker.patch("vant.modules.inventory.collector.run_hidden", return_value=mocker.MagicMock(stdout="not json"))
         assert safe_json_command("some command") == []
 
     def test_handles_empty_output(self, mocker):
-        mocker.patch("subprocess.check_output", return_value="")
+        mocker.patch("vant.modules.inventory.collector.run_hidden", return_value=mocker.MagicMock(stdout=""))
         assert safe_json_command("some command") == []
 
 
 class TestSafeTextCommand:
     def test_returns_output(self, mocker):
-        mocker.patch("subprocess.check_output", return_value="output text")
+        mocker.patch("vant.modules.inventory.collector.run_hidden", return_value=mocker.MagicMock(stdout="output text"))
         assert safe_text_command("some command") == "output text"
 
     def test_returns_empty_on_error(self):

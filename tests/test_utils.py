@@ -113,6 +113,7 @@ class TestGetCurrentIps:
     def test_excludes_127_dot(self, mocker):
         mocker.patch("socket.gethostname", return_value="pc")
         mocker.patch("socket.gethostbyname", return_value="127.0.0.1")
+        mocker.patch.dict("sys.modules", {"netifaces": None})
         fake_sock = mocker.MagicMock()
         fake_sock.__enter__.return_value = fake_sock
         fake_sock.getsockname.return_value = ("10.0.0.5", 12345)

@@ -1,3 +1,5 @@
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -122,6 +124,12 @@ class TestSaveConfig:
         reloaded = yaml.safe_load(p.read_text(encoding="utf-8"))
         assert reloaded["inventory"]["enabled"] is True
         assert "agent" in reloaded
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_saved_config_is_owner_only(self, tmp_path):
+        p = tmp_path / "config.yaml"
+        save_config(str(p), {"server": {"service_secret": "bootstrap"}})
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600
 
     def test_creates_file_if_not_exists(self, tmp_path):
         p = tmp_path / "new_config.yaml"

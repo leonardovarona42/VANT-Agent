@@ -1247,11 +1247,12 @@ class AegisDlpService:
         quarantine_enabled = dlp_cfg.get("quarantine_enabled", True)
 
         for policy in policies:
-            scan_mode = policy.get("scan_mode", "all")
+            policy_paths = policy.get("scan_paths") or []
+            scan_mode = policy.get("scan_mode") or ("custom" if policy_paths else "all")
             if scan_mode == "all":
-                scan_paths = [str(p) for p in _default_paths()]
+                scan_paths.extend(str(p) for p in default_paths)
             else:
-                scan_paths.extend(policy.get("scan_paths") or [])
+                scan_paths.extend(policy_paths)
             monitored_extensions.update(e.lower() for e in (policy.get("monitored_extensions") or []))
             max_file_size_mb = min(max_file_size_mb, int(policy.get("max_file_size_mb", 10) or max_file_size_mb))
             for rule in policy.get("rules") or []:
@@ -1269,10 +1270,6 @@ class AegisDlpService:
 
         if not scan_paths:
             scan_paths = default_paths
-        elif not local_scan_paths:
-            for p in default_paths:
-                if p not in scan_paths:
-                    scan_paths.append(p)
 
         monitored_extensions.update(e.lower() for e in (dlp_cfg.get("monitored_extensions") or []))
         monitored_extensions.update(DEFAULT_DLP_EXTENSIONS)

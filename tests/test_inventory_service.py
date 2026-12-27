@@ -1,5 +1,6 @@
 import os
 import stat
+from unittest.mock import patch
 
 import pytest
 
@@ -120,11 +121,11 @@ class TestInventoryServiceCollectAndSubmit:
         mock_client = mocker.MagicMock()
         mock_client.submit_inventory.return_value = mock_response(status_code=200, json_data={"software_count": 10})
 
-        mocker.patch("os.name", "nt")
         mocker.patch("vant.modules.inventory.service.collect_windows_hardware", return_value={"cpu_model": "Intel i7"})
         mocker.patch("vant.modules.inventory.service.collect_windows_software", return_value=[{"name": "App1"}])
 
-        result = inv_service.collect_and_submit(mock_client, mocker.MagicMock())
+        with patch("os.name", "nt"):
+            result = inv_service.collect_and_submit(mock_client, mocker.MagicMock())
         assert result is True
 
     def test_submit_linux_stub(self, inv_service, mocker, mock_response):
@@ -132,7 +133,6 @@ class TestInventoryServiceCollectAndSubmit:
         mock_client = mocker.MagicMock()
         mock_client.submit_inventory.return_value = mock_response(status_code=200, json_data={"software_count": 0})
 
-        mocker.patch("os.name", "posix")
         result = inv_service.collect_and_submit(mock_client, mocker.MagicMock())
         assert result is True
 

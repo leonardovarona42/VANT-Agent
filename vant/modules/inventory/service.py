@@ -21,7 +21,13 @@ class InventoryService:
         self._load_state()
 
     def _get_state_dir(self):
-        return Path(os.path.dirname(self.config.get("_config_path", "."))) / ".vant_state"
+        path = Path(os.path.dirname(self.config.get("_config_path", "."))) / ".vant_state"
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+        return path
 
     def _load_state(self):
         state_file = self._state_dir / "inventory_state.json"
@@ -41,7 +47,13 @@ class InventoryService:
 
     def _save_state(self):
         state_file = self._state_dir / "inventory_state.json"
-        state_file.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
+        temporary = state_file.with_name(f".{state_file.name}.tmp")
+        temporary.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, state_file)
 
     @property
     def config_version(self):

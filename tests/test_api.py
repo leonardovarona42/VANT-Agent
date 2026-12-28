@@ -49,7 +49,7 @@ class TestVantClientUrls:
         client.upsert_source({"source_id": "test", "source_type": "file_log"})
         mock_post.assert_called_once()
         url, payload = mock_post.call_args[0]
-        assert "/logs/api/sources/" in url
+        assert "/logs/api/agent/sources/" in url
         assert payload["source_id"] == "test"
 
     def test_send_heartbeat_without_ip(self, client, mocker):

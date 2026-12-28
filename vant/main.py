@@ -223,7 +223,7 @@ def _ensure_host_fields(event, host_name, host_ip):
     return event
 
 
-def _dlp_scanner_thread(cfg, stop_event, logger):
+def _dlp_scanner_thread(cfg, stop_event, logger, client=None):
     try:
         from vant.modules.dlp.aegis import AegisDlpService, _save_state
     except ImportError:
@@ -261,7 +261,13 @@ def _dlp_scanner_thread(cfg, stop_event, logger):
                 batch = pending[:50]
                 logger.info("dlp.submit sending batch=%d total_pending=%d", len(batch), len(pending))
                 try:
-                    result = service.submit_threats(dlp_server, token, agent_id, batch)
+                    # Queue-first via the shared client (#7): durable
+                    # offline delivery, no file contents persisted.
+                    # Direct aegis submit remains only as no-client fallback.
+                    if client is not None:
+                        result = client.submit_dlp_threats(token, agent_id, batch)
+                    else:
+                        result = service.submit_threats(dlp_server, token, agent_id, batch)
                     if result is not None:
                         status_code = getattr(result, "status_code", 0)
                         if 200 <= status_code < 300:
@@ -354,6 +360,45 @@ def run_with_stop(config_path, stop_event):
         agent_cfg["host_ip"] = host_ip
 
     client = VantClient(cfg)
+    delivery_worker = None
+    delivery_cfg = cfg.get("delivery", {}) or {}
+    if delivery_cfg.get("enabled", True):
+        try:
+            from vant.modules.delivery import DeliveryWorker, OfflineQueue
+
+            queue_path = delivery_cfg.get("path") or str(
+                Path(config_path).parent / ".vant_state" / "offline_queue.db"
+            )
+            offline_queue = OfflineQueue(
+                queue_path,
+                max_bytes=int(delivery_cfg.get("max_bytes", 50 * 1024 * 1024)),
+                max_items=int(delivery_cfg.get("max_items", 10000)),
+                max_item_bytes=int(delivery_cfg.get("max_item_bytes", 5 * 1024 * 1024)),
+                max_retries=int(delivery_cfg.get("max_retries", 0)),
+                base_backoff_seconds=float(delivery_cfg.get("base_backoff_seconds", 5)),
+                max_backoff_seconds=float(delivery_cfg.get("max_backoff_seconds", 900)),
+            )
+            client.attach_queue(offline_queue)
+            delivery_worker = DeliveryWorker(
+                offline_queue,
+                client.deliver_queued,
+                batch_size=int(delivery_cfg.get("batch_size", 50)),
+                lease_seconds=float(delivery_cfg.get("lease_seconds", 120)),
+                poll_interval_seconds=float(delivery_cfg.get("poll_interval_seconds", 2)),
+                idle_interval_seconds=float(delivery_cfg.get("idle_interval_seconds", 10)),
+                logger_=logger,
+            )
+            delivery_worker.start(stop_event)
+            logger.info(
+                "delivery.queue enabled path=%s metrics=%s",
+                queue_path, offline_queue.metrics(),
+            )
+        except Exception as e:
+            # Visible degradation: emitters fall back to direct delivery
+            # rather than silently queueing into a broken store.
+            logger.error("delivery.queue init failed, direct delivery: %s", e)
+            client.attach_queue(None)
+            delivery_worker = None
     collectors = build_collectors(cfg, logger)
 
     # Initialize rules manager
@@ -452,7 +497,7 @@ def run_with_stop(config_path, stop_event):
             try:
                 dlp_thread = threading.Thread(
                     target=_dlp_scanner_thread,
-                    args=(cfg, stop_event, logger),
+                    args=(cfg, stop_event, logger, client),
                     daemon=True,
                     name="dlp-scanner",
                 )
@@ -545,6 +590,9 @@ def run_with_stop(config_path, stop_event):
     exit_reason = None
     cycle = 0
     next_inventory = time.time()
+    edr_cfg = (cfg.get("monitoring", {}) or {}).get("processes", {}) or {}
+    edr_interval = max(15, int(edr_cfg.get("interval_seconds", 300)))
+    next_edr = time.time() + edr_interval
     next_rules_reload = time.time() + rules_config.get("reload_interval", 300)
 
     agent_id = inv_service.agent_id if inv_service else None
@@ -665,6 +713,30 @@ def run_with_stop(config_path, stop_event):
                 if inv_service.agent_id:
                     inv_service.collect_and_submit(client, logger)
                 next_inventory = now + inv_interval
+
+            if (
+                edr_cfg.get("enabled")
+                and inv_service and inv_service.agent_id
+                and now >= next_edr
+            ):
+                try:
+                    edr_result = hb_service._collect_processes()
+                    if edr_result.get("collector_status") != "disabled":
+                        inv_service.upload_processes(
+                            client, inv_service.agent_id, edr_result, logger
+                        )
+                        logger.info(
+                            "edr.collected status=%s processes=%d "
+                            "connections=%d events=%d baseline=%s",
+                            edr_result.get("collector_status"),
+                            len(edr_result.get("processes", [])),
+                            len(edr_result.get("connections", [])),
+                            len(edr_result.get("events", [])),
+                            edr_result.get("baseline"),
+                        )
+                except Exception as e:
+                    logger.warning("edr.collection failed: %s", e)
+                next_edr = now + edr_interval
 
             if inv_service and inv_service.agent_id:
                 try:

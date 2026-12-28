@@ -1,15 +1,38 @@
-"""Privacy-aware process and network telemetry for VANT-Agent.
+"""Privacy-aware process/network EDR telemetry for VANT-Agent (#11).
 
-The collector deliberately omits command lines unless an administrator opts in.
-Process identity combines boot time, PID, and process creation time so PID reuse
-does not merge unrelated process executions.
+Snapshot collection via psutil — identical code on Windows and Linux.
+Genealogy: every process carries a stable ``process_guid`` (boot time +
+PID + creation time, immune to PID reuse) and ``parent_guid`` resolved
+within the snapshot; create/exit diffing lives in
+:mod:`vant.modules.telemetry.edr`.
+
+Privacy/minimization defaults: no command line (explicit opt-in, capped,
+secret-looking arguments redacted even then), no environment, no cwd, no
+packet payloads. Username can be omitted or hashed. Executable SHA-256
+is opt-in and cached (see hashing.py).
+
+Degradation is explicit: per-process races (exit/access-denied/zombie),
+connection-enumeration failure and cap truncation set
+``collector_status="degraded"`` with classified error counts — never a
+silently empty "healthy" snapshot, and never exception text/paths.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 import socket
 from datetime import datetime, timezone
 from typing import Any, Callable
+
+from vant.modules.telemetry.hashing import (
+    DEFAULT_MAX_HASH_BYTES,
+    ExecutableHashCache,
+    hash_executable,
+)
+
+_SECRET_ARG = re.compile(
+    r"(?i)(token|password|passwd|secret|api[_-]?key|auth|credential)"
+)
 
 
 def _iso_utc(value: float | None) -> str | None:
@@ -36,9 +59,37 @@ def _process_guid(boot_time: float, pid: int, create_time: float | None) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
+def redact_command_line(parts) -> str:
+    """Join argv (capped) redacting secret-looking values."""
+    out = []
+    redact_next = False
+    for part in parts or []:
+        text = str(part)
+        if redact_next:
+            out.append("[redacted]")
+            redact_next = False
+            continue
+        if "=" in text:
+            key, _, _ = text.partition("=")
+            if _SECRET_ARG.search(key):
+                out.append(f"{key}=[redacted]")
+                continue
+        if text.startswith("-") and _SECRET_ARG.search(text):
+            out.append(text)
+            redact_next = True
+            continue
+        out.append(text)
+    return " ".join(out)[:2048]
+
+
 def collect_process_telemetry(
     *,
     include_command_line: bool = False,
+    include_user: bool = True,
+    hash_user: bool = False,
+    hash_executables: bool = False,
+    exe_hash_cache: ExecutableHashCache | None = None,
+    max_exe_hash_bytes: int = DEFAULT_MAX_HASH_BYTES,
     max_processes: int = 5000,
     max_connections: int = 10000,
     process_iter: Callable[..., Any] | None = None,
@@ -46,10 +97,10 @@ def collect_process_telemetry(
     boot_time: float | None = None,
     observed_at: str | None = None,
 ) -> dict[str, Any]:
-    """Collect bounded process lineage and process-associated inet connections.
+    """Collect bounded process lineage and process-associated connections.
 
-    Iterators and clock values are injectable to keep tests deterministic.
-    Permission and process-exit races are treated as partial collection, not fatal.
+    Iterators/clock injectable for deterministic tests. Permission and
+    process-exit races degrade the snapshot, they do not fail it.
     """
     import psutil
 
@@ -59,17 +110,30 @@ def collect_process_telemetry(
     observed_at = observed_at or datetime.now(timezone.utc).isoformat()
     max_processes = max(1, min(int(max_processes), 10000))
     max_connections = max(1, min(int(max_connections), 20000))
+    if hash_executables and exe_hash_cache is None:
+        exe_hash_cache = ExecutableHashCache()
 
+    errors = {
+        "process_access_denied": 0,
+        "process_no_such": 0,
+        "process_zombie": 0,
+        "process_other": 0,
+        "connections_unavailable": 0,
+        "enumeration_failed": 0,
+    }
+    truncated = {"processes": False, "connections": False}
     processes: list[dict[str, Any]] = []
     process_by_pid: dict[int, dict[str, Any]] = {}
 
     try:
-        attrs = ["pid", "ppid", "name", "username", "exe", "create_time"]
+        attrs = ["pid", "ppid", "name", "exe", "create_time", "status"]
+        if include_user:
+            attrs.append("username")
         if include_command_line:
             attrs.append("cmdline")
-        iterator = process_iter(attrs=attrs)
-        for proc in iterator:
+        for proc in process_iter(attrs=attrs):
             if len(processes) >= max_processes:
+                truncated["processes"] = True
                 break
             try:
                 info = proc.info
@@ -77,40 +141,69 @@ def collect_process_telemetry(
                 if pid is None:
                     continue
                 create_time = info.get("create_time")
-                process_guid = _process_guid(boot_time, int(pid), create_time)
                 item: dict[str, Any] = {
-                    "process_guid": process_guid,
+                    "process_guid": _process_guid(boot_time, int(pid), create_time),
                     "pid": int(pid),
                     "parent_pid": info.get("ppid"),
+                    "parent_guid": None,  # resolved below
+                    "parent_observed": False,
                     "name": info.get("name") or "",
-                    "user": info.get("username") or "",
                     "executable": info.get("exe") or "",
                     "process_start_time": _iso_utc(create_time),
+                    "status": info.get("status") or "",
                     "observed_at": observed_at,
                 }
+                if include_user:
+                    user = info.get("username") or ""
+                    item["user"] = (
+                        hashlib.sha256(user.encode()).hexdigest()[:16]
+                        if hash_user and user else user
+                    )
                 if include_command_line:
-                    # Explicit opt-in only; cap to avoid unbounded event payloads.
-                    command_line = info.get("cmdline") or []
-                    item["command_line"] = " ".join(str(part) for part in command_line)[:2048]
+                    item["command_line"] = redact_command_line(
+                        info.get("cmdline") or []
+                    )
+                if hash_executables:
+                    result = hash_executable(
+                        item["executable"], cache=exe_hash_cache,
+                        max_bytes=max_exe_hash_bytes,
+                    )
+                    item["exe_sha256"] = result["sha256"]
+                    item["exe_hash_status"] = result["status"]
                 processes.append(item)
                 process_by_pid[int(pid)] = item
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, KeyError, TypeError, ValueError):
-                continue
+            except psutil.AccessDenied:
+                errors["process_access_denied"] += 1
+            except psutil.NoSuchProcess:
+                errors["process_no_such"] += 1
+            except psutil.ZombieProcess:
+                errors["process_zombie"] += 1
+            except (KeyError, TypeError, ValueError):
+                errors["process_other"] += 1
     except (psutil.Error, OSError):
-        # Some operating systems require elevated privileges for full process enumeration.
-        pass
+        errors["enumeration_failed"] += 1
+
+    for item in processes:
+        parent = process_by_pid.get(item["parent_pid"])
+        if parent is not None and parent is not item:
+            item["parent_guid"] = parent["process_guid"]
+            item["parent_observed"] = True
 
     connections: list[dict[str, Any]] = []
     try:
-        iterator = net_connections(kind="inet")
-        for conn in iterator:
+        for conn in net_connections(kind="inet"):
             if len(connections) >= max_connections:
+                truncated["connections"] = True
                 break
             try:
                 pid = getattr(conn, "pid", None)
                 process = process_by_pid.get(int(pid)) if pid is not None else None
                 socket_type = getattr(conn, "type", None)
-                protocol = "TCP" if socket_type == socket.SOCK_STREAM else "UDP" if socket_type == socket.SOCK_DGRAM else "OTHER"
+                protocol = (
+                    "TCP" if socket_type == socket.SOCK_STREAM
+                    else "UDP" if socket_type == socket.SOCK_DGRAM
+                    else "OTHER"
+                )
                 connections.append({
                     "observed_at": observed_at,
                     "protocol": protocol,
@@ -120,12 +213,31 @@ def collect_process_telemetry(
                     "status": getattr(conn, "status", None) or "UNKNOWN",
                     "pid": int(pid) if pid is not None else None,
                     "process_guid": process.get("process_guid") if process else None,
+                    "parent_guid": process.get("parent_guid") if process else None,
                     "process_name": process.get("name", "") if process else "",
                 })
             except (OSError, TypeError, ValueError):
-                continue
+                errors["process_other"] += 1
     except (psutil.Error, OSError):
-        # Return process telemetry even when socket enumeration is restricted.
-        pass
+        # Socket enumeration often needs elevation (Windows/Linux alike):
+        # report degraded, keep process telemetry.
+        errors["connections_unavailable"] += 1
 
-    return {"schema_version": 1, "collector_status": "collected", "observed_at": observed_at, "processes": processes, "connections": connections}
+    degraded = any(errors.values()) or any(truncated.values())
+    return {
+        "schema_version": 1,
+        "collector_status": "degraded" if degraded else "collected",
+        "observed_at": observed_at,
+        "boot_time": _iso_utc(boot_time),
+        "processes": processes,
+        "connections": connections,
+        "collection": {
+            "errors": errors,
+            "truncated": truncated,
+            "process_count": len(processes),
+            "connection_count": len(connections),
+            "command_line_included": bool(include_command_line),
+            "exe_hashing": bool(hash_executables),
+            "exe_hash_cache": exe_hash_cache.stats() if exe_hash_cache else None,
+        },
+    }

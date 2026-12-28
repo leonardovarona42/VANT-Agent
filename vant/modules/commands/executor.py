@@ -516,7 +516,9 @@ class CommandExecutor:
     # -- read-only handlers --------------------------------------------------
     def _heartbeat_helpers(self):
         from vant.modules.heartbeat.service import HeartbeatService
-        return HeartbeatService(self.config, self.logger)
+        if getattr(self, "_heartbeat_service", None) is None:
+            self._heartbeat_service = HeartbeatService(self.config, self.logger)
+        return self._heartbeat_service
 
     def _read_only(self, command_type, payload):
         if command_type == "update_inventory":

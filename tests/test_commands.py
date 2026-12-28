@@ -119,7 +119,8 @@ class FakeClient:
         self.pull_calls += 1
         return FakeResp(200, {"commands": list(self.commands)})
 
-    def send_command_result(self, command_id, status, result=None, error=""):
+    def send_command_result(self, command_id, status, result=None, error="",
+                            lease_id=""):
         if self.fail_report and status != "received":
             raise ConnectionError("server down")
         self.results.append((command_id, status, result or {}, error))
@@ -141,8 +142,8 @@ class TestStatusMapping:
     @pytest.mark.parametrize("internal,server", [
         ("accepted", "received"), ("running", "received"),
         ("received", "received"), ("completed", "completed"),
-        ("failed", "failed"), ("rejected", "failed"),
-        ("expired", "failed"), ("cancelled", "cancelled"),
+        ("failed", "failed"), ("rejected", "rejected"),
+        ("expired", "expired"), ("cancelled", "cancelled"),
         ("bogus", "failed"),
     ])
     def test_map(self, internal, server):
@@ -151,7 +152,7 @@ class TestStatusMapping:
     def test_outcome_payload_preserves_internal_status_and_error(self):
         outcome = executor().execute(cmd("run_script", {"script": "id"}))
         payload = outcome.to_server_payload()
-        assert payload["status"] == "failed"
+        assert payload["status"] == "rejected"
         assert payload["result"]["internal_status"] == "rejected"
         assert payload["result"]["error_code"] == "forbidden_command_type"
         assert json.loads(payload["error"])["code"] == "forbidden_command_type"
@@ -172,7 +173,7 @@ class TestStatusMapping:
             "c1", "expired", {}, {"code": "command_expired", "message": "old"})
         url, payload = post.call_args[0]
         assert url.endswith("/inventory/api/command-result/")
-        assert payload["status"] == "failed"
+        assert payload["status"] == "expired"
         assert payload["result"]["internal_status"] == "expired"
         assert json.loads(payload["error"])["code"] == "command_expired"
 
@@ -534,7 +535,7 @@ class TestScreenConsent:
             screen_service=screen,
         )
         args = client.send_command_result.call_args[0]
-        assert args[1] == "failed"
+        assert args[1] == "rejected"
         assert args[3]["code"] == "screen_consent_missing"
 
     def test_heartbeat_legacy_run_script_rejected(self, tmp_path):
@@ -547,7 +548,7 @@ class TestScreenConsent:
             mock.Mock(), client, mock.Mock(), "/tmp/c.yaml", mock.Mock(),
         )
         args = client.send_command_result.call_args[0]
-        assert args[1] == "failed"
+        assert args[1] == "rejected"
         assert args[3]["code"] == "forbidden_command_type"
 
 
@@ -649,11 +650,11 @@ class TestPoller:
         assert last[1] == "failed"
         assert json.loads(last[3])["code"] == "interrupted"
 
-    def test_rejected_command_reported_as_failed_with_structure(self, tmp_path):
+    def test_rejected_command_reported_as_rejected_with_structure(self, tmp_path):
         client = FakeClient([cmd("run_script", {"script": "id"})])
         poller(tmp_path, client).poll_once()
         final = client.results[-1]
-        assert final[1] == "failed"
+        assert final[1] == "rejected"
         assert final[2]["internal_status"] == "rejected"
         assert json.loads(final[3])["code"] == "forbidden_command_type"
 

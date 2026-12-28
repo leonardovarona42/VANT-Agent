@@ -16,9 +16,9 @@ restarts. Each cycle also reconciles persisted firewall blocks with
 the kernel (TTL expiry, re-apply after restart, orphan cleanup).
 
 Contract gaps this works around (see docs/COMMANDS.md): the server has no
-lease/visibility-timeout semantics we can rely on and no
-rejected/expired statuses, so dedup, expiry and status mapping are
-enforced agent-side.
+dedup and expiry are still enforced agent-side; the server now leases
+deliveries and has first-class rejected/expired states (SIEM #43), and
+results carry the lease_id back.
 """
 import logging
 import random
@@ -127,6 +127,7 @@ class CommandPoller:
         resp = self.client.send_command_result(
             payload["command_id"], payload["status"],
             payload["result"], payload["error"],
+            lease_id=payload.get("lease_id", ""),
         )
         status_code = getattr(resp, "status_code", 200)
         if status_code is not None and not (200 <= int(status_code) < 300):
@@ -204,6 +205,7 @@ class CommandPoller:
                 self.client.send_command_result(
                     command_id, "received",
                     {"internal_status": "accepted"}, "",
+                    lease_id=str(command.get("lease_id") or ""),
                 )
             except Exception as exc:
                 self.logger.warning("commands.accepted_report_failed id=%s error=%s",

@@ -70,7 +70,7 @@ class TestEnvelopeVerification:
         summary = poller(tmp_path, client).poll_once()
         assert summary["executed"] == 1
         result = [r for r in client.results if r[1] != "received"][0]
-        assert result[1] == "failed"
+        assert result[1] == "rejected"
         assert result[2]["error_code"] == "unsigned_command"
 
     def test_no_pinned_key_fails_closed(self):

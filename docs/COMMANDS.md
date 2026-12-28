@@ -52,11 +52,11 @@ signing required and no pinned key, every command is rejected
 (fail-closed). Verification is pure-Python RFC 8032 (the agent ships
 without `cryptography`); only public keys exist on the endpoint.
 
-Known server types: `update_inventory`, `restart_agent`, `stop_agent`,
-`update_agent`, `run_script`, `collect_logs`, `collect_processes`,
+Governed server types (SIEM #43): `update_inventory`, `restart_agent`,
+`stop_agent`, `update_agent`, `collect_logs`, `collect_processes`,
 `push_config`, `start_screen_share`, `stop_screen_share`, `list_services`,
-`list_apt_updates`. Agent additionally governs `block_ip` / `unblock_ip`
-(EDR, #6) if/when the server emits them.
+`list_apt_updates`, `block_ip`, `unblock_ip`. The server no longer queues
+`run_script`/`custom`; the agent still rejects them if received.
 
 ### Status mapping (agent internal -> server)
 
@@ -65,14 +65,14 @@ Known server types: `update_inventory`, `restart_agent`, `stop_agent`,
 | accepted   | received  | reported before execution                    |
 | running    | received  |                                              |
 | completed  | completed | `result.status=simulated` in dry-run         |
-| rejected   | failed    | structured error, see below                  |
-| expired    | failed    | structured error                             |
+| rejected   | rejected  | first-class server state (SIEM #43)          |
+| expired    | expired   | first-class server state (SIEM #43)          |
 | failed     | failed    | handler error, `retryable` flag in error     |
 | cancelled  | cancelled |                                              |
 
-The server has no `rejected`/`expired` states, so the internal status is
-preserved in `result.internal_status`, the code in `result.error_code`,
-and `error` carries a JSON object: `{"code", "message", "retryable"}`.
+The internal status is also preserved in `result.internal_status`, the
+code in `result.error_code`, and `error` carries a JSON object:
+`{"code", "message", "retryable"}`. Results echo the delivery `lease_id`.
 
 ## Governance enforced agent-side
 
@@ -153,40 +153,36 @@ and `error` carries a JSON object: `{"code", "message", "retryable"}`.
   envelope, persistent dedup/nonce store) — there is no unsigned
   legacy bypass.
 
-## Contract gaps for the server issue
+## Server contract status (SIEM #43)
 
-Agent-side signing/approval verification now exists; the server must
-produce what the agent verifies. Remaining gaps:
+Implemented server-side in VANT-SIEM #43 (Inventory signs with its
+workload Ed25519 key, `key_id` = workload kid; pin `{kid: hex}` in
+`commands.signing.public_keys`):
 
-1. **Server signing**: the server must hold the Ed25519 private key,
-   sign the envelope above per command (device/tenant/action/params/
-   expiry/nonce/approval bound), and publish/rotate public keys for
-   pinning in agent config. Until it does, commands are rejected
-   `unsigned_command` unless an operator explicitly sets the insecure
-   `commands.signing.required: false` opt-out. Signed update packages
+1. **Server signing** — envelope above signed per delivery; rotation by
+   pinning old+new kid, then revoking the old. Signed update packages
    are still needed before `update_agent` can execute.
-2. **Approval workflow**: the agent verifies `approval_id`/`approver`
-   are inside the signature; the server must run the actual approval
-   record (approver, second approver for destructive types,
-   justification/incident link) and only sign after approval.
-3. **Lease / delivery semantics**: pull has no documented lease,
-   visibility timeout or redelivery policy — unclear whether pull marks
-   commands `sent`, whether unacknowledged commands are redelivered, and
-   whether results are idempotent server-side. Agent dedup covers
-   redelivery, but a lease (`lease_id`, `lease_expires_at`, ack on
-   `received`) is needed to avoid two agents/instances racing and to
-   distinguish "never delivered" from "executed, report lost".
-4. **No rejected/expired/cancelled-by-agent states**: rejection reasons
-   (unsigned, replay, consent missing, forbidden type, expired)
-   collapse into `failed`; the structured error above is a workaround.
-   Add first-class statuses plus a cancellation endpoint the agent can
-   poll for long actions (screen share, blocks).
-5. **Screen-share session semantics (#32)**: no session id, viewer
-   identity, or server-side consent record; the agent cannot show *who*
-   is watching. Add session metadata for the indicator/audit trail.
-6. **`block_ip`/`unblock_ip` types**: not in the documented server type
-   list; confirm the SOAR action names/payload so both sides agree
-   before enabling real firewall enforcement.
+2. **Approval workflow** — SOAR two-person approval (#61) runs before
+   dispatch; `approval_id`/`approver` are in the envelope and
+   `requested_by` in the signed params (agent rejects self-approval).
+3. **Lease / delivery** — 120 s lease (`lease_id`/`lease_expires_at`
+   alongside the envelope, echoed back in results), redelivery under a
+   fresh lease until command expiry (max 10 attempts), idempotent
+   terminal results server-side; agent dedup/nonce remain second line.
+4. **Rejected/expired states** — first-class server states, reported
+   as-is. No cancellation endpoint yet for long actions.
+5. **Screen-share session semantics (#32)** — still open: no session id /
+   viewer identity; local consent + indicator remain the control.
+6. **`block_ip`/`unblock_ip`** — governed server types; SOAR dispatch
+   maps target IP to exactly one fresh agent in the tenant (ambiguous or
+   none refused) or an explicit agent id. Signed params carry
+   `dry_run: true` while live dispatch is disabled server-side; the
+   agent simulates even if local config opted into live.
+
+Live execution remains dry-run until provisioning (workload keys and
+bindings per environment, pinned public key on enrolled agents),
+staging verification with real Windows + Linux agents, and the explicit
+operational decision to enable live on both sides.
 
 ## Verification limits (firewall)
 

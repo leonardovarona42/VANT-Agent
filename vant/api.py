@@ -274,7 +274,8 @@ class VantClient:
             ),
         )
 
-    def send_command_result(self, command_id, status, result=None, error=""):
+    def send_command_result(self, command_id, status, result=None, error="",
+                            lease_id=""):
         from vant.modules.commands.executor import map_server_status
         import json as _json
 
@@ -288,6 +289,7 @@ class VantClient:
             "status": map_server_status(status),
             "result": result,
             "error": error or "",
+            "lease_id": lease_id or "",
         }
         # Deterministic dedup: re-reporting the same outcome after a crash
         # (command state store) re-enqueues the same id and is absorbed by

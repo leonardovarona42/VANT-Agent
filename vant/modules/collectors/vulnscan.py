@@ -135,7 +135,7 @@ class VulnscanCollector(CollectorBase):
 
     def collect(self) -> list[dict[str, Any]]:
         cfg = self.cfg or {}
-        vuln_cfg = cfg.get("vulnscan", {})
+        vuln_cfg = cfg.get("vulnscan", cfg)
         if not vuln_cfg.get("enabled", False):
             return []
         now = time.monotonic()

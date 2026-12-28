@@ -59,7 +59,7 @@ def run_tray_mode(config_path):
             duration = int(context.get("max_duration_seconds", 900))
             agent = str(context.get("agent_id", "unknown"))
             answer = QtWidgets.QMessageBox.question(
-                self.tray, "VANT — Screen sharing consent",
+                None, "VANT — Screen sharing consent",
                 f"VANT-SIEM requests screen sharing for agent {agent}.\\n"
                 f"Maximum session duration: {duration} seconds.\\n\\n"
                 "Allow this session? Sharing stops automatically at expiry. "

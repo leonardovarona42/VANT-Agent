@@ -1,8 +1,9 @@
 """Governed SOAR/EDR commands (#13, #6) + screen consent (#32).
 
-No test touches a real firewall, shell or screen: firewall runners and
-screen services are mocks, and every destructive path runs dry-run
-unless a test explicitly opts in with a mock runner.
+No test touches a real firewall, shell or screen. Commands are signed
+with a test Ed25519 key (signing is required by default); see
+test_command_signing.py for the signature-specific cases and
+test_firewall_adapters.py for handle parsing / reconciliation.
 """
 import json
 import time
@@ -26,9 +27,14 @@ from vant.modules.commands import (
     validate_target,
 )
 from vant.modules.commands.firewall import validate_block_request
+from vant.modules.commands.signing import public_key_from_seed, sign_command
 from vant.modules.heartbeat.service import HeartbeatService
 
 NOW = 1_800_000_000.0
+# Test-only signing key; the agent config pins only the public half.
+TEST_SEED = bytes(range(32))
+TEST_PUBLIC_KEY = public_key_from_seed(TEST_SEED).hex()
+_nonce_counter = [0]
 
 
 def make_config(**overrides):
@@ -45,6 +51,9 @@ def make_config(**overrides):
             "command_ttl_seconds": 900,
             "allowed_types": [],
             "firewall": {"allow_real": False, "max_ttl_seconds": 86400},
+            "signing": {"required": True,
+                        "public_keys": {"server-1": TEST_PUBLIC_KEY},
+                        "max_lifetime_seconds": 900},
         },
         "screen_share": {"consent_granted": False, "max_duration_seconds": 900},
         "monitoring": {"processes": {"enabled": False}},
@@ -57,13 +66,30 @@ def make_config(**overrides):
     return cfg
 
 
-def cmd(command_type, payload=None, command_id="cmd-1", created_at=NOW):
-    return {
+def cmd(command_type, payload=None, command_id="cmd-1", created_at=NOW,
+        sign=True, **sign_kwargs):
+    command = {
         "command_id": command_id,
         "command_type": command_type,
         "payload": payload or {},
         "created_at": created_at,
     }
+    if not sign:
+        return command
+    _nonce_counter[0] += 1
+    issued = int(created_at) if isinstance(created_at, (int, float)) else int(NOW) - 60
+    kwargs = {
+        "key_id": "server-1",
+        "device_id": "agent-1",
+        "tenant_id": "tenant-1",
+        "issued_at": issued,
+        "expires_at": issued + 900,
+        "nonce": f"nonce-{_nonce_counter[0]:08d}-abcdef",
+        "approval_id": "approval-1",
+        "approver": "soc-lead",
+    }
+    kwargs.update(sign_kwargs)
+    return sign_command(command, TEST_SEED, **kwargs)
 
 
 def executor(cfg=None, **kwargs):
@@ -244,12 +270,16 @@ class TestExpiry:
         ex = executor(handlers={"list_services": lambda p: {"services": []}})
         assert ex.execute(cmd("list_services", created_at=NOW - 899)).status == "completed"
 
-    def test_missing_created_at_fails_closed(self):
+    def test_missing_created_at_signed_envelope_is_authoritative(self):
         command = cmd("list_services")
         del command["created_at"]
-        outcome = executor().execute(command)
-        assert outcome.status == "expired"
-        assert outcome.error["code"] == "invalid_created_at"
+        ex = executor(handlers={"list_services": lambda p: {"services": []}})
+        assert ex.execute(command).status == "completed"
+
+    def test_unsigned_command_fails_closed(self):
+        outcome = executor().execute(cmd("list_services", sign=False))
+        assert outcome.status == "rejected"
+        assert outcome.error["code"] == "unsigned_command"
 
     def test_iso8601_created_at(self):
         iso = datetime.fromtimestamp(NOW - 60, tz=timezone.utc).isoformat()
@@ -258,7 +288,7 @@ class TestExpiry:
 
     def test_future_created_at_rejected(self):
         outcome = executor().execute(cmd("list_services", created_at=NOW + 3600))
-        assert outcome.error["code"] == "created_at_in_future"
+        assert outcome.error["code"] == "envelope_not_yet_valid"
 
     def test_payload_expires_at_can_only_shorten(self):
         outcome = executor().execute(cmd(
@@ -362,15 +392,20 @@ class TestFirewallAdapters:
              "port": 443, "ttl_seconds": 600})
         block = adapter.block(req, dry_run=True)
         runner.assert_not_called()
-        argv = block["argv"][0]
+        # Plan = existence check (show) then add, so real mode is
+        # idempotent instead of creating duplicate netsh rules.
+        assert "show" in block["argv"][0]
+        argv = block["argv"][1]
         assert argv[:2] == ["netsh", "advfirewall"]
+        assert "add" in argv
         assert "remoteip=203.0.113.0/24" in argv
         assert "remoteport=443" in argv
         unblock = adapter.unblock(req, rule_name=block["rule_name"], dry_run=True)
         assert any("delete" in a for a in unblock["argv"][0])
 
     def test_real_execution_requires_allow_real_and_mock_runner(self):
-        runner = mock.Mock(return_value=mock.Mock(returncode=0, stdout="", stderr=""))
+        from tests.fake_nft import FakeNft
+        runner = mock.Mock(side_effect=FakeNft())
         adapter = LinuxFirewallAdapter(allow_real=False, runner=runner,
                                        clock=lambda: NOW)
         req = validate_block_request({"ip": "203.0.113.9"})
@@ -487,32 +522,32 @@ class TestScreenConsent:
         assert service.is_active is False
         assert service.indicator_active is False
 
-    def test_heartbeat_legacy_screen_requires_consent(self):
-        hb = HeartbeatService(make_config(), None)
+    def test_heartbeat_legacy_screen_requires_consent(self, tmp_path):
+        cfg = make_config(commands={"state_path": str(tmp_path / "s.json")})
+        hb = HeartbeatService(cfg, None, clock=lambda: NOW)
         client = mock.Mock()
         screen = mock.Mock()
         screen.start.return_value = False
         hb.process_commands(
-            {"commands": [{"command_id": "c1",
-                           "command_type": "start_screen_share",
-                           "payload": {}}]},
+            {"commands": [cmd("start_screen_share", {}, command_id="c1")]},
             mock.Mock(), client, mock.Mock(), "/tmp/c.yaml", mock.Mock(),
             screen_service=screen,
         )
         args = client.send_command_result.call_args[0]
-        assert args[1] == "rejected"
+        assert args[1] == "failed"
         assert args[3]["code"] == "screen_consent_missing"
 
-    def test_heartbeat_legacy_run_script_rejected(self):
-        hb = HeartbeatService(make_config(), None)
+    def test_heartbeat_legacy_run_script_rejected(self, tmp_path):
+        cfg = make_config(commands={"state_path": str(tmp_path / "s.json")})
+        hb = HeartbeatService(cfg, None, clock=lambda: NOW)
         client = mock.Mock()
         hb.process_commands(
-            {"commands": [{"command_id": "c1", "command_type": "run_script",
-                           "payload": {"script": "id"}}]},
+            {"commands": [cmd("run_script", {"script": "id"},
+                              command_id="c1")]},
             mock.Mock(), client, mock.Mock(), "/tmp/c.yaml", mock.Mock(),
         )
         args = client.send_command_result.call_args[0]
-        assert args[1] == "rejected"
+        assert args[1] == "failed"
         assert args[3]["code"] == "forbidden_command_type"
 
 

@@ -40,7 +40,7 @@ class CommandStateStore:
     # -- persistence ----------------------------------------------------
     def _load(self):
         if not self.path.exists():
-            return {"version": 1, "commands": {}, "firewall_blocks": {}}
+            return {"version": 1, "commands": {}, "firewall_blocks": {}, "seen_nonces": {}}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -54,6 +54,7 @@ class CommandStateStore:
         data.setdefault("version", 1)
         data.setdefault("commands", {})
         data.setdefault("firewall_blocks", {})
+        data.setdefault("seen_nonces", {})
         return data
 
     def _save_locked(self):
@@ -181,3 +182,38 @@ class CommandStateStore:
             for name, block in self.list_blocks().items()
             if float(block.get("expires_at", 0)) <= now
         }
+
+
+    # -- signed-envelope nonces (anti-replay across restarts) -------------
+    def claim_nonce(self, nonce, command_id, expires_at):
+        """Atomically record first use of a signed envelope nonce.
+
+        Returns True if this is the first use. Returns False if the
+        nonce was already claimed (replay), regardless of command_id.
+        Expired nonces are pruned: an envelope past its signed expiry
+        is rejected on expiry grounds anyway, so retaining its nonce
+        longer adds nothing.
+        """
+        nonce = str(nonce)
+        now = self._clock()
+        with self._lock:
+            nonces = self._data.setdefault("seen_nonces", {})
+            stale = [n for n, rec in nonces.items()
+                     if float(rec.get("expires_at", 0)) <= now]
+            for n in stale:
+                del nonces[n]
+            if nonce in nonces:
+                if stale:
+                    self._save_locked()
+                return False
+            nonces[nonce] = {
+                "command_id": str(command_id),
+                "expires_at": float(expires_at),
+                "claimed_at": now,
+            }
+            self._save_locked()
+            return True
+
+    def nonce_seen(self, nonce):
+        with self._lock:
+            return str(nonce) in self._data.get("seen_nonces", {})

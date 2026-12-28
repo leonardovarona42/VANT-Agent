@@ -19,6 +19,15 @@ Governance rules enforced here, regardless of what the server sends:
   sections. Stopping a share is always allowed.
 * ``update_agent`` is rejected until signed update packages exist server
   side (see docs/COMMANDS.md, contract gaps).
+* Signed authorization (#13/#16): by default every command must carry a
+  valid Ed25519-signed envelope (see signing.py) binding command id,
+  device, tenant, action, params, expiry, nonce and approval_id.
+  Channel authentication (bearer token) is not authorization: unsigned,
+  expired, replayed (nonce reuse, persisted across restarts) or
+  other-device/other-tenant commands are rejected before any handler.
+  Destructive types additionally require a signed ``approval_id``.
+  ``commands.signing.required: false`` is an explicit, insecure local
+  migration opt-out; it is never the default.
 
 Internal statuses are richer than the server's; ``to_server_payload`` maps
 accepted/running -> received and rejected/expired -> failed, preserving the
@@ -35,6 +44,10 @@ from vant.modules.commands.firewall import (
     FirewallValidationError,
     default_adapter,
     validate_block_request,
+)
+from vant.modules.commands.signing import (
+    CommandSignatureError,
+    verify_command_signature,
 )
 
 logger = logging.getLogger("vant-agent.commands")
@@ -69,6 +82,8 @@ DESTRUCTIVE_TYPES = {
     "push_config", "restart_agent", "stop_agent", "block_ip", "unblock_ip",
     "start_screen_share",
 }
+# Types that require a signed approval_id inside the envelope (#16).
+APPROVAL_REQUIRED_TYPES = DESTRUCTIVE_TYPES | {"update_agent"}
 
 SERVER_STATUS_MAP = {
     "pending": "pending",
@@ -226,6 +241,17 @@ class CommandExecutor:
             # An injected adapter still cannot go real without both opt-ins.
             self.firewall.allow_real = False
 
+        signing_cfg = cmd_cfg.get("signing", {}) or {}
+        # Fail-closed default: signing is required unless local config
+        # explicitly opts out with the literal boolean False.
+        self.signing_required = signing_cfg.get("required") is not False
+        keys = signing_cfg.get("public_keys", {}) or {}
+        self.signing_public_keys = {
+            str(k): str(v) for k, v in keys.items()} if isinstance(keys, dict) else {}
+        self.signing_max_lifetime = int(
+            signing_cfg.get("max_lifetime_seconds", self.ttl_seconds))
+        self._seen_nonces_memory = set()
+
         screen_cfg = self.config.get("screen_share", {}) or {}
         self.screen_max_duration = min(
             int(screen_cfg.get("max_duration_seconds", 900)), 3600
@@ -345,9 +371,37 @@ class CommandExecutor:
             if command_type not in self.allowed_types:
                 raise _Reject("command_type_not_allowed",
                               f"{command_type} disabled by local allowlist")
+            # Structural pre-check only (shape/size); nothing in the
+            # payload is trusted until the signature verifies below.
+            raw_payload = command.get("payload")
+            if raw_payload is not None and not isinstance(raw_payload, dict):
+                raise _Reject("invalid_payload", "payload must be an object")
+            if raw_payload is not None:
+                try:
+                    raw_size = len(json.dumps(raw_payload).encode("utf-8"))
+                except (TypeError, ValueError):
+                    raise _Reject("invalid_payload",
+                                  "payload is not JSON-serializable")
+                if raw_size > _MAX_PAYLOAD_BYTES:
+                    raise _Reject("payload_too_large",
+                                  f"payload exceeds {_MAX_PAYLOAD_BYTES} bytes")
+            envelope = self._verify_signature(command, command_type)
             payload = self._validate_payload(command_type, command.get("payload"))
             self._check_binding(payload)
-            self._check_expiry(command, payload, self._clock())
+            if envelope is not None:
+                created = _parse_timestamp(command.get("created_at"))
+                if created is not None and int(created) != envelope["issued_at"]:
+                    raise _Reject(
+                        "created_at_mismatch",
+                        "created_at differs from signed issued_at",
+                        status="expired")
+                payload_expiry = _parse_timestamp(payload.get("expires_at"))
+                if payload_expiry is not None and self._clock() > payload_expiry:
+                    raise _Reject("command_expired",
+                                  "payload expires_at has passed",
+                                  status="expired")
+            else:
+                self._check_expiry(command, payload, self._clock())
             result = self._dispatch(command_type, payload)
             outcome = CommandOutcome(command_id, command_type, "completed", result)
         except _Reject as rej:
@@ -364,8 +418,56 @@ class CommandExecutor:
                  "retryable": True},
             )
         self._audit_log("executed", command_id=command_id, type=command_type,
-                        status=outcome.status, dry_run=self.dry_run)
+                        status=outcome.status, dry_run=self.dry_run,
+                        signed=self.signing_required)
         return outcome
+
+    def _verify_signature(self, command, command_type):
+        """Verify signed envelope + claim nonce; None if opted out.
+
+        The nonce is claimed only after the signature and all binding
+        checks pass, so an attacker cannot burn a legitimate nonce with
+        a forged envelope, and a replayed envelope is rejected even
+        under a fresh command_id.
+        """
+        if not self.signing_required:
+            self.logger.warning(
+                "commands.signing_disabled_by_local_config type=%s; "
+                "channel authentication is being trusted as authorization",
+                command_type)
+            return None
+        try:
+            envelope = verify_command_signature(
+                command,
+                public_keys=self.signing_public_keys,
+                device_id=self.agent_id,
+                tenant_id=self.tenant_id,
+                now=self._clock(),
+                max_lifetime_seconds=self.signing_max_lifetime,
+                approval_required_for=APPROVAL_REQUIRED_TYPES,
+            )
+        except CommandSignatureError as exc:
+            raise _Reject(exc.code, exc.message,
+                          status="expired" if exc.code == "command_expired"
+                          else "rejected")
+        if self.state_store is not None:
+            claimed = self.state_store.claim_nonce(
+                envelope["nonce"], envelope["command_id"],
+                envelope["expires_at"])
+        else:
+            claimed = envelope["nonce"] not in self._seen_nonces_memory
+            if claimed:
+                self._seen_nonces_memory.add(envelope["nonce"])
+        if not claimed:
+            raise _Reject("nonce_replay",
+                          "signed envelope nonce was already used; "
+                          "replay rejected")
+        self._audit_log(
+            "signature_verified", command_id=envelope["command_id"],
+            type=command_type, key_id=envelope["key_id"],
+            approval_id=envelope["approval_id"] or "-",
+            approver=envelope["approver"] or "-")
+        return envelope
 
     def _dispatch(self, command_type, payload):
         # Injected handlers may only serve read-only types; destructive
@@ -483,35 +585,56 @@ class CommandExecutor:
             raise _Reject("invalid_rule_name", "rule_name must be a vant-block-* rule")
         result = self.firewall.unblock(req, rule_name=rule_name, dry_run=self.dry_run)
         if self.state_store is not None:
-            self.state_store.remove_block(result["rule_name"])
+            stored = self.state_store.get_block(result["rule_name"])
+            if result["dry_run"] and stored and not stored.get("dry_run", True):
+                # Kernel rule still exists; dropping its record would
+                # orphan a real block with no TTL bookkeeping.
+                result["state_kept"] = True
+            else:
+                self.state_store.remove_block(result["rule_name"])
         self._audit_log("firewall_unblock", rule=result["rule_name"],
                         target=result["target"], dry_run=result["dry_run"])
         return {"status": "simulated" if result["dry_run"] else "unblocked", **result}
 
+    def reconcile_firewall(self, now=None):
+        """Reconcile persisted blocks with the kernel (TTL/restart).
+
+        Expired blocks are removed (and dropped from state only once
+        actually removed, or if they were only simulated), still-valid
+        real blocks missing from the kernel are re-applied, and orphan
+        VANT rules without a state record are removed. In dry-run the
+        kernel is never touched and real blocks keep their state.
+        """
+        if self.state_store is None:
+            return {"expired": [], "reapplied": [], "orphans_removed": [],
+                    "kept": [], "errors": {}}
+        blocks = self.state_store.list_blocks()
+        reconcile = getattr(self.firewall, "reconcile", None)
+        if reconcile is None:  # foreign adapter: expiry bookkeeping only
+            expired = [name for name in self.state_store.expired_blocks(now)
+                       if blocks[name].get("dry_run", True)]
+            for name in expired:
+                self.state_store.remove_block(name)
+            return {"expired": expired, "reapplied": [],
+                    "orphans_removed": [], "kept": [], "errors": {}}
+        result = reconcile(blocks, dry_run=self.dry_run, now=now)
+        for rule_name in result["expired"]:
+            self.state_store.remove_block(rule_name)
+            self._audit_log("firewall_block_expired", rule=rule_name,
+                            target=(blocks.get(rule_name) or {}).get("target"))
+        for rule_name in result["reapplied"]:
+            self._audit_log("firewall_block_reapplied", rule=rule_name,
+                            target=(blocks.get(rule_name) or {}).get("target"))
+        for rule_name in result["orphans_removed"]:
+            self._audit_log("firewall_orphan_removed", rule=rule_name)
+        for rule_name, error in result["errors"].items():
+            self.logger.warning("firewall.reconcile_error rule=%s error=%s",
+                                rule_name, error)
+        return result
+
     def expire_firewall_blocks(self, now=None):
         """Rollback blocks whose TTL elapsed. Returns expired rule names."""
-        if self.state_store is None:
-            return []
-        expired = []
-        for rule_name, block in self.state_store.expired_blocks(now).items():
-            try:
-                req = validate_block_request(
-                    {"target": block["target"], "direction": block.get("direction", "both"),
-                     "protocol": block.get("protocol", "any"),
-                     "port": block.get("port"),
-                     "ttl_seconds": block.get("ttl_seconds", 3600)},
-                    max_ttl=self.firewall_max_ttl,
-                )
-                self.firewall.unblock(req, rule_name=rule_name, dry_run=self.dry_run)
-            except Exception as exc:
-                self.logger.warning("firewall.expire_failed rule=%s error=%s",
-                                    rule_name, exc)
-                continue
-            self.state_store.remove_block(rule_name)
-            expired.append(rule_name)
-            self._audit_log("firewall_block_expired", rule=rule_name,
-                            target=block.get("target"))
-        return expired
+        return self.reconcile_firewall(now=now)["expired"]
 
     # -- screen sharing --------------------------------------------------------
     def _screen_start(self, payload):

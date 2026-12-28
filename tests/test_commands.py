@@ -39,13 +39,12 @@ _nonce_counter = [0]
 
 def make_config(**overrides):
     cfg = {
-        "server": {"url": "http://localhost:8000", "auth_token": "tok",
-                   "tenant_id": "tenant-1"},
-        "agent": {"id": "agent-1", "tenant_id": "tenant-1"},
+        "server": {"url": "http://localhost:8000", "auth_token": "tok"},
+        "agent": {"id": "agent-1"}, 
+        "_tenant_id": "tenant-1",
         "commands": {
             "enabled": True,
             "dry_run": True,
-            "tenant_id": "tenant-1",
             "poll_interval_seconds": 30,
             "max_poll_interval_seconds": 600,
             "command_ttl_seconds": 900,

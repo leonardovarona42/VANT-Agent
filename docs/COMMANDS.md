@@ -138,14 +138,13 @@ code in `result.error_code`, and `error` carries a JSON object:
   (no known TTL) are removed, simulated blocks are never promoted to
   real, and in dry-run the kernel is untouched and real blocks keep
   their state record.
-- **Screen sharing (#32)**: start requires explicit local consent
-  (`screen_share.consent_granted: true`, literal boolean) in addition to
-  the command; consent cannot be granted remotely (including via
-  `push_config`). Duration is bounded by local
-  `screen_share.max_duration_seconds` with auto-stop, start/stop are
-  audit-logged, the capture service exposes an indicator state
-  (`indicator_active`/`indicator_text`) and itself refuses to start
-  without consent. `stop_screen_share` is always allowed.
+- **Screen sharing (#32)**: every real start requires an interactive
+  local confirmation in the PyQt tray. A static config flag or remote
+  command never grants consent. The tray shows an active-sharing
+  notification and indicator; capture uses bounded JPEG quality,
+  resolution and frequency, a short upload timeout and a maximum session
+  duration. Headless service mode fails closed when no local consent UI is
+  wired. Start/stop are audit-logged; `stop_screen_share` is always allowed.
 - **Legacy heartbeat path**: when `commands.enabled` is true the poller
   is the sole command path (heartbeat commands are not executed twice).
   When it is off, heartbeat-delivered commands still go through the

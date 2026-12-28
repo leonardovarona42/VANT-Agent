@@ -85,7 +85,7 @@ class TestProcessCommands:
         result = hb_service.process_commands(heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger)
         mock_client.send_command_result.assert_called_once()
         args = mock_client.send_command_result.call_args[0]
-        assert args[1] == "failed"
+        assert args[1] == "rejected"
         assert args[3]["code"] == "unknown_command_type"
         assert result is None
 
@@ -142,5 +142,5 @@ class TestHeartbeatNoUnsignedBypass:
             "/path", mocker.MagicMock())
         assert result is None
         args = mock_client.send_command_result.call_args[0]
-        assert args[1] == "failed"
+        assert args[1] == "rejected"
         assert args[3]["code"] == "unsigned_command"

@@ -30,8 +30,11 @@ Governance rules enforced here, regardless of what the server sends:
   migration opt-out; it is never the default.
 
 Internal statuses are richer than the server's; ``to_server_payload`` maps
-accepted/running -> received and rejected/expired -> failed, preserving the
-internal status and a structured error in the result for audit.
+accepted/running -> received; rejected/expired are first-class server
+states now (SIEM #43) and are reported as-is with the structured error.
+The signed params may carry ``dry_run: true`` (server-side dry-run): it
+can only make execution safer than local config, never the reverse, and
+``requested_by`` in params must differ from the envelope approver.
 """
 import json
 import logging
@@ -93,14 +96,14 @@ SERVER_STATUS_MAP = {
     "running": "received",
     "completed": "completed",
     "failed": "failed",
-    "rejected": "failed",
-    "expired": "failed",
+    "rejected": "rejected",
+    "expired": "expired",
     "cancelled": "cancelled",
 }
 
 _METADATA_KEYS = {
     "reason", "incident_id", "approval_id", "requested_by", "tenant_id",
-    "agent_id", "expires_at", "ttl_seconds",
+    "agent_id", "expires_at", "ttl_seconds", "dry_run",
 }
 _ALLOWED_KEYS = {
     "update_inventory": set(),
@@ -137,6 +140,7 @@ class CommandOutcome:
     status: str  # completed | failed | rejected | expired
     result: dict = field(default_factory=dict)
     error: dict = None  # {code, message, retryable}
+    lease_id: str = ""
 
     @property
     def action(self):
@@ -153,6 +157,7 @@ class CommandOutcome:
             "status": map_server_status(self.status),
             "result": result,
             "error": json.dumps(self.error, sort_keys=True) if self.error else "",
+            "lease_id": self.lease_id,
         }
 
 
@@ -402,7 +407,11 @@ class CommandExecutor:
                                   status="expired")
             else:
                 self._check_expiry(command, payload, self._clock())
-            result = self._dispatch(command_type, payload)
+            # Signed params.dry_run=true simulates even when local config
+            # opted into live; local dry-run always wins the other way.
+            effective_dry_run = self.dry_run or payload.get("dry_run") is True
+            result = self._dispatch(command_type, payload,
+                                    dry_run=effective_dry_run)
             outcome = CommandOutcome(command_id, command_type, "completed", result)
         except _Reject as rej:
             outcome = CommandOutcome(
@@ -417,6 +426,7 @@ class CommandExecutor:
                 {"code": "handler_error", "message": str(exc)[:500],
                  "retryable": True},
             )
+        outcome.lease_id = str(command.get("lease_id") or "")
         self._audit_log("executed", command_id=command_id, type=command_type,
                         status=outcome.status, dry_run=self.dry_run,
                         signed=self.signing_required)
@@ -450,6 +460,13 @@ class CommandExecutor:
             raise _Reject(exc.code, exc.message,
                           status="expired" if exc.code == "command_expired"
                           else "rejected")
+        requested_by = str((command.get("payload") or {}).get(
+            "requested_by") or "")
+        if requested_by and envelope.get("approver") \
+                and requested_by == str(envelope["approver"]):
+            raise _Reject(
+                "self_approval",
+                "requester cannot approve their own destructive command")
         if self.state_store is not None:
             claimed = self.state_store.claim_nonce(
                 envelope["nonce"], envelope["command_id"],
@@ -469,7 +486,9 @@ class CommandExecutor:
             approver=envelope["approver"] or "-")
         return envelope
 
-    def _dispatch(self, command_type, payload):
+    def _dispatch(self, command_type, payload, dry_run=None):
+        if dry_run is None:
+            dry_run = self.dry_run
         # Injected handlers may only serve read-only types; destructive
         # actions always go through the governed paths below so a handler
         # can never bypass consent, firewall validation or dry-run.
@@ -489,15 +508,15 @@ class CommandExecutor:
                           "approval workflow (contract gap); not executed")
         if command_type in ("restart_agent", "stop_agent"):
             action = "restart" if command_type == "restart_agent" else "stop"
-            if self.dry_run:
+            if dry_run:
                 return self._simulate(command_type, payload)
             return {"status": "ok", "action": action}
         if command_type == "push_config":
-            return self._push_config(payload)
+            return self._push_config(payload, dry_run=dry_run)
         if command_type in ("block_ip", "unblock_ip"):
-            return self._firewall(command_type, payload)
+            return self._firewall(command_type, payload, dry_run=dry_run)
         if command_type == "start_screen_share":
-            return self._screen_start(payload)
+            return self._screen_start(payload, dry_run=dry_run)
         if command_type == "stop_screen_share":
             return self._screen_stop(payload)
         raise _Reject("unknown_command_type", command_type)  # unreachable
@@ -555,9 +574,9 @@ class CommandExecutor:
                           f"sections not remotely configurable: {sorted(bad_sections)}")
         return config_data
 
-    def _push_config(self, payload):
+    def _push_config(self, payload, dry_run=None):
         config_data = self._validate_push_config(payload)
-        if self.dry_run:
+        if self.dry_run if dry_run is None else dry_run:
             return {"status": "simulated", "dry_run": True,
                     "sections": sorted(config_data)}
         if not self.config_path:
@@ -566,13 +585,15 @@ class CommandExecutor:
         return {"status": "applied", "sections": sorted(config_data), "action": "reload"}
 
     # -- firewall ------------------------------------------------------------
-    def _firewall(self, command_type, payload):
+    def _firewall(self, command_type, payload, dry_run=None):
+        if dry_run is None:
+            dry_run = self.dry_run
         try:
             req = validate_block_request(payload, max_ttl=self.firewall_max_ttl)
         except FirewallValidationError as exc:
             raise _Reject("invalid_firewall_target", str(exc))
         if command_type == "block_ip":
-            block = self.firewall.block(req, dry_run=self.dry_run)
+            block = self.firewall.block(req, dry_run=dry_run)
             if self.state_store is not None:
                 self.state_store.record_block(block["rule_name"], block)
             self._audit_log("firewall_block", rule=block["rule_name"],
@@ -585,7 +606,7 @@ class CommandExecutor:
             isinstance(rule_name, str) and rule_name.startswith("vant-block-")
         ):
             raise _Reject("invalid_rule_name", "rule_name must be a vant-block-* rule")
-        result = self.firewall.unblock(req, rule_name=rule_name, dry_run=self.dry_run)
+        result = self.firewall.unblock(req, rule_name=rule_name, dry_run=dry_run)
         if self.state_store is not None:
             stored = self.state_store.get_block(result["rule_name"])
             if result["dry_run"] and stored and not stored.get("dry_run", True):
@@ -639,7 +660,7 @@ class CommandExecutor:
         return self.reconcile_firewall(now=now)["expired"]
 
     # -- screen sharing --------------------------------------------------------
-    def _screen_start(self, payload):
+    def _screen_start(self, payload, dry_run=None):
         if not screen_consent_granted(self.config):
             raise _Reject(
                 "screen_consent_missing",
@@ -653,7 +674,7 @@ class CommandExecutor:
         if duration <= 0 or duration > self.screen_max_duration:
             raise _Reject("invalid_payload",
                           f"duration_seconds must be in 1..{self.screen_max_duration}")
-        if self.dry_run:
+        if self.dry_run if dry_run is None else dry_run:
             self._audit_log("screen_share_simulated", duration_seconds=duration)
             return {"status": "simulated", "dry_run": True,
                     "duration_seconds": duration, "consent": "local"}

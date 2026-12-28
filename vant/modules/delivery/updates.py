@@ -18,7 +18,7 @@ def _canonical(manifest):
 
 def _ver(value):
     text = str(value).strip().lstrip("v")
-    if not text or not re.fullmatch(r"\\d+(?:\\.\\d+)*", text):
+    if not text or not re.fullmatch(r"\d+(?:\.\d+)*", text):
         raise ValueError("invalid numeric release version")
     return tuple(int(part) for part in text.split("."))
 

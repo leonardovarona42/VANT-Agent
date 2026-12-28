@@ -73,3 +73,15 @@ def test_fim_state_is_outside_repository_and_persistent(tmp_path):
     restored = FIMCollector({"fim": {"enabled": True, "paths": [str(root)], "baseline_quiet": True}},
                             {"state_dir": str(state)})
     assert restored.state == collector.state
+
+
+def test_fim_accepts_direct_collector_config(tmp_path):
+    root = tmp_path / "direct"
+    root.mkdir()
+    (root / "x.conf").write_text("baseline", encoding="utf-8")
+    collector = FIMCollector(
+        {"enabled": True, "paths": [str(root)], "baseline_quiet": True},
+        {"state_dir": str(tmp_path / "state")},
+    )
+    assert collector.collect() == []
+    assert collector.state

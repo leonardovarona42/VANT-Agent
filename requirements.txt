@@ -9,3 +9,4 @@ odfpy
 pypdf
 olefile
 Pillow
+cryptography>=42.0.0

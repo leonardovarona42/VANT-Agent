@@ -1,14 +1,43 @@
 [Unit]
 Description=VANT-SIEM Agent
-After=network.target
+Documentation=file:///opt/vant-agent/docs/PACKAGING.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=root
-WorkingDirectory=/opt/vant-agent
-ExecStart=/opt/vant-agent/bin/vant-agent --config /opt/vant-agent/etc/config.yaml
-Restart=always
-RestartSec=10
+User=vant-agent
+Group=vant-agent
+WorkingDirectory=/var/lib/vant-agent
+ExecStart=/opt/vant-agent/current/vant-agent --config /etc/vant-agent/config.yaml
+Restart=on-failure
+RestartSec=10s
+StateDirectory=vant-agent
+LogsDirectory=vant-agent
+ConfigurationDirectory=vant-agent
+# Hardening. Collectors needing extra reach get it via a drop-in
+# (/etc/systemd/system/vant-agent.service.d/override.conf), never by
+# silently running the whole agent as root. Example drop-in for FIM:
+#   [Service]
+#   AmbientCapabilities=CAP_DAC_READ_SEARCH
+#   CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/vant-agent /var/log/vant-agent
+LimitNOFILE=8192
+# Resource budgets are site policy; defaults are deliberately generous.
+# MemoryMax=512M
+# CPUQuota=50%
 
 [Install]
 WantedBy=multi-user.target

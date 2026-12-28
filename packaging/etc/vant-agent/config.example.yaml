@@ -1,0 +1,10 @@
+# Copy to config.yaml (0600) and provision out of band.
+# Never commit a real enrollment secret or agent token.
+server:
+  url: https://vant-siem.example.invalid
+agent:
+  check_interval: 60
+  heartbeat_interval: 300
+logging:
+  level: INFO
+  file: /var/log/vant-agent/vant-agent.log

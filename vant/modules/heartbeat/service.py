@@ -5,132 +5,92 @@ import time
 
 
 class HeartbeatService:
-    def __init__(self, config, logger):
+    def __init__(self, config, logger, clock=None):
         self.config = config
         self.logger = logger
+        self._clock = clock or time.time
         self.interval = config.get("agent", {}).get("heartbeat_interval", 300)
 
     def process_commands(self, heartbeat_data, inventory_service, client, logger, config_path, app_logger, screen_service=None):
+        """Execute heartbeat-delivered commands through the governed path.
+
+        This legacy channel is not a bypass: commands go through the
+        same CommandExecutor as the poller, so allowlist, payload
+        validation, dry-run, screen consent and Ed25519 signed-envelope
+        authorization (device/tenant/action/params/expiry/nonce/
+        approval) all apply. Channel authentication alone never
+        authorizes execution. Dedup/nonce state is the same persistent
+        store the poller uses.
+        """
         if not heartbeat_data:
             return
         commands = heartbeat_data.get("commands", [])
-        reloaded = False
-        for cmd in commands:
-            cmd_type = cmd.get("command_type", "")
-            cmd_id = cmd.get("command_id", "")
-            payload = cmd.get("payload", {})
+        if not commands:
+            return None
+        from vant.modules.commands.executor import CommandExecutor, map_server_status
+        from vant.modules.commands.poller import default_state_path
+        from vant.modules.commands.state import TERMINAL_STATUSES, CommandStateStore
 
-            logger.info("command.received type=%s id=%s", cmd_type, cmd_id)
-
-            if cmd_type == "push_config":
-                config_data = payload.get("config", {})
-                if config_data:
-                    self._apply_config(config_data, config_path, logger)
-                    client.send_command_result(cmd_id, "completed", {"status": "applied"})
-                    reloaded = True
-                else:
-                    client.send_command_result(cmd_id, "failed", {"error": "empty_config"})
-            elif cmd_type == "list_services":
-                try:
-                    result = self._list_services()
-                    resp = client.send_command_result(cmd_id, "completed", result)
-                    logger.info("command.completed type=list_services id=%s services=%d", cmd_id, len(result.get("services", [])))
-                except Exception as e:
-                    logger.error("command.failed type=list_services id=%s error=%s", cmd_id, e)
-                    try:
-                        client.send_command_result(cmd_id, "failed", {"error": str(e)})
-                    except Exception:
-                        pass
-            elif cmd_type == "list_apt_updates":
-                try:
-                    result = self._list_apt_updates()
-                    client.send_command_result(cmd_id, "completed", result)
-                    logger.info("command.completed type=list_apt_updates id=%s packages=%d", cmd_id, len(result.get("packages", [])))
-                except Exception as e:
-                    logger.error("command.failed type=list_apt_updates id=%s error=%s", cmd_id, e)
-                    try:
-                        client.send_command_result(cmd_id, "failed", {"error": str(e)})
-                    except Exception:
-                        pass
-            elif cmd_type == "update_inventory":
-                if inventory_service:
-                    inventory_service.collect_and_submit(client, logger)
-                    client.send_command_result(cmd_id, "completed", {"status": "ok"})
-            elif cmd_type == "collect_processes":
-                try:
-                    result = self._collect_processes()
-                    if result.get("collector_status") == "disabled":
-                        client.send_command_result(cmd_id, "completed", {"status": "disabled"})
-                        logger.info("command.skipped type=collect_processes reason=collector_disabled")
-                        continue
-                    if inventory_service and inventory_service.agent_id:
-                        inventory_service.upload_processes(client, inventory_service.agent_id, result, logger)
-                    client.send_command_result(cmd_id, "completed", {"status": "ok", "process_count": len(result.get("processes", []))})
-                    logger.info("command.completed type=collect_processes processes=%d connections=%d",
-                                len(result.get("processes", [])), len(result.get("connections", [])))
-                except Exception as e:
-                    logger.error("command.failed type=collect_processes error=%s", e)
-                    try:
-                        client.send_command_result(cmd_id, "failed", {"error": str(e)})
-                    except Exception:
-                        pass
-            elif cmd_type == "restart_agent":
-                logger.warning("command.restart received")
-                client.send_command_result(cmd_id, "completed")
-                return "restart"
-            elif cmd_type == "stop_agent":
-                logger.warning("command.stop received")
-                client.send_command_result(cmd_id, "completed")
-                return "stop"
-            elif cmd_type == "start_screen_share":
-                logger.info("command.start_screen_share received")
-                if screen_service and screen_service.start() is not False:
-                    client.send_command_result(cmd_id, "completed", {"status": "screen_sharing_started"})
-                elif screen_service:
-                    # Local consent missing: remote command cannot grant it.
+        config = dict(self.config)
+        if config_path:
+            config.setdefault("_config_path", config_path)
+        try:
+            store = CommandStateStore(default_state_path(config),
+                                      clock=self._clock)
+        except Exception as exc:
+            # Corrupt dedup/nonce state: fail closed, execute nothing.
+            logger.error("command.state_unavailable error=%s; refusing", exc)
+            for cmd in commands:
+                if isinstance(cmd, dict) and cmd.get("command_id"):
                     client.send_command_result(
-                        cmd_id, "rejected", {},
-                        {"code": "screen_consent_missing",
-                         "message": "screen sharing requires explicit local consent",
-                         "retryable": False},
-                    )
-                else:
-                    client.send_command_result(cmd_id, "failed", {"error": "screen_service_unavailable"})
-            elif cmd_type == "stop_screen_share":
-                logger.info("command.stop_screen_share received")
-                if screen_service:
-                    screen_service.stop()
-                    client.send_command_result(cmd_id, "completed", {"status": "screen_sharing_stopped"})
-                else:
-                    client.send_command_result(cmd_id, "failed", {"error": "screen_service_unavailable"})
-            elif cmd_type in ("update_agent", "collect_logs"):
-                # Honest failure instead of fake success; governed path is
-                # vant.modules.commands (see docs/COMMANDS.md).
-                logger.info("command.%s received (not implemented)", cmd_type)
-                client.send_command_result(
-                    cmd_id, "rejected", {},
-                    {"code": "not_implemented",
-                     "message": f"{cmd_type} has no governed handler yet",
-                     "retryable": False},
-                )
-            elif cmd_type == "run_script":
-                # Arbitrary script/shell execution is never performed.
-                logger.warning("command.run_script rejected id=%s", cmd_id)
-                client.send_command_result(
-                    cmd_id, "rejected", {},
-                    {"code": "forbidden_command_type",
-                     "message": "run_script is never executed by the agent",
-                     "retryable": False},
-                )
-            else:
-                client.send_command_result(
-                    cmd_id, "rejected", {"status": f"unknown_command:{cmd_type}"},
-                    {"code": "unknown_command_type",
-                     "message": f"unknown command type: {cmd_type}",
-                     "retryable": False},
-                )
+                        str(cmd["command_id"]), "failed",
+                        {"internal_status": "rejected",
+                         "error_code": "state_unavailable"},
+                        {"code": "state_unavailable",
+                         "message": "command state unavailable; fail-closed",
+                         "retryable": True})
+            return None
+        executor = CommandExecutor(
+            config, logger_=logger, screen_service=screen_service,
+            inventory_service=inventory_service, client=client,
+            config_path=config_path, state_store=store, clock=self._clock)
 
-        return "reload" if reloaded else None
+        action_result = None
+        for cmd in commands:
+            if not isinstance(cmd, dict) or not cmd.get("command_id"):
+                logger.warning("command.invalid_no_id skipped")
+                continue
+            cmd_id = str(cmd["command_id"])
+            cmd_type = str(cmd.get("command_type") or "")
+            logger.info("command.received type=%s id=%s", cmd_type, cmd_id)
+            claimed, record = store.claim(cmd_id, cmd_type)
+            if not claimed:
+                # Redelivery: never re-execute; re-report stored outcome.
+                if record.get("status") in TERMINAL_STATUSES:
+                    client.send_command_result(
+                        cmd_id, map_server_status(record["status"]),
+                        record.get("result") or {}, record.get("error") or "")
+                else:
+                    client.send_command_result(
+                        cmd_id, "failed", {"internal_status": "failed"},
+                        {"code": "interrupted",
+                         "message": "agent restarted during execution; "
+                                    "not re-executed",
+                         "retryable": True})
+                continue
+            outcome = executor.execute(cmd)
+            store.complete(cmd_id, outcome.status, outcome.result,
+                           outcome.error)
+            payload = outcome.to_server_payload()
+            client.send_command_result(
+                cmd_id, payload["status"], payload["result"],
+                outcome.error or "")
+            store.mark_reported(cmd_id)
+            if outcome.action in ("restart", "stop"):
+                return outcome.action
+            if outcome.action == "reload":
+                action_result = "reload"
+        return action_result
 
     def _collect_processes(self):
         from vant.modules.telemetry.process import collect_process_telemetry

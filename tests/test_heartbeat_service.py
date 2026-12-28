@@ -1,11 +1,18 @@
 import pytest
 
+from tests.test_commands import NOW, cmd, make_config
 from vant.modules.heartbeat.service import HeartbeatService
 
 
 @pytest.fixture
-def hb_service(sample_config_dict):
-    return HeartbeatService(sample_config_dict, None)
+def hb_service(tmp_path):
+    # Heartbeat commands go through the governed executor: signed
+    # envelopes required, dry-run off here so actions take effect.
+    cfg = make_config(commands={
+        "dry_run": False,
+        "state_path": str(tmp_path / "state.json"),
+    })
+    return HeartbeatService(cfg, None, clock=lambda: NOW)
 
 
 class TestHeartbeatServiceInit:
@@ -18,36 +25,30 @@ class TestProcessCommands:
         mock_inv = mocker.MagicMock()
         mock_client = mocker.MagicMock()
         mock_logger = mocker.MagicMock()
-        mock_apply = mocker.patch.object(hb_service, "_apply_config")
+        mock_apply = mocker.patch.object(HeartbeatService, "_apply_config")
         mock_save = mocker.patch("vant.config.save_config")
 
-        heartbeat_data = {
-            "commands": [{
-                "command_id": "cmd-1",
-                "command_type": "push_config",
-                "payload": {"config": {"agent": {"check_interval": 120}}},
-            }]
-        }
+        heartbeat_data = {"commands": [cmd(
+            "push_config", {"config": {"agent": {"check_interval": 120}}},
+            command_id="cmd-1")]}
         result = hb_service.process_commands(heartbeat_data, mock_inv, mock_client, mock_logger, "/path/config.yaml", mock_logger)
         assert result == "reload"
         mock_apply.assert_called_once()
-        mock_client.send_command_result.assert_called_once_with("cmd-1", "completed", {"status": "applied"})
+        args = mock_client.send_command_result.call_args[0]
+        assert args[0] == "cmd-1" and args[1] == "completed"
+        assert args[2]["status"] == "applied"
 
     def test_update_inventory(self, hb_service, mocker):
         mock_inv = mocker.MagicMock()
         mock_client = mocker.MagicMock()
         mock_logger = mocker.MagicMock()
 
-        heartbeat_data = {
-            "commands": [{
-                "command_id": "cmd-2",
-                "command_type": "update_inventory",
-                "payload": {},
-            }]
-        }
+        heartbeat_data = {"commands": [cmd("update_inventory", {},
+                                           command_id="cmd-2")]}
         result = hb_service.process_commands(heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger)
         mock_inv.collect_and_submit.assert_called_once()
-        mock_client.send_command_result.assert_called_once_with("cmd-2", "completed", {"status": "ok"})
+        args = mock_client.send_command_result.call_args[0]
+        assert args[0] == "cmd-2" and args[1] == "completed"
         assert result is None
 
     def test_restart_agent_returns_restart_signal(self, hb_service, mocker):
@@ -55,31 +56,22 @@ class TestProcessCommands:
         mock_client = mocker.MagicMock()
         mock_logger = mocker.MagicMock()
 
-        heartbeat_data = {
-            "commands": [{
-                "command_id": "cmd-3",
-                "command_type": "restart_agent",
-                "payload": {},
-            }]
-        }
+        heartbeat_data = {"commands": [cmd("restart_agent", {},
+                                           command_id="cmd-3")]}
         result = hb_service.process_commands(
             heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger
         )
         assert result == "restart"
-        mock_client.send_command_result.assert_called_once_with("cmd-3", "completed")
+        args = mock_client.send_command_result.call_args[0]
+        assert args[0] == "cmd-3" and args[1] == "completed"
 
     def test_stop_agent_returns_stop(self, hb_service, mocker):
         mock_inv = mocker.MagicMock()
         mock_client = mocker.MagicMock()
         mock_logger = mocker.MagicMock()
 
-        heartbeat_data = {
-            "commands": [{
-                "command_id": "cmd-4",
-                "command_type": "stop_agent",
-                "payload": {},
-            }]
-        }
+        heartbeat_data = {"commands": [cmd("stop_agent", {},
+                                           command_id="cmd-4")]}
         result = hb_service.process_commands(heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger)
         assert result == "stop"
 
@@ -88,17 +80,13 @@ class TestProcessCommands:
         mock_client = mocker.MagicMock()
         mock_logger = mocker.MagicMock()
 
-        heartbeat_data = {
-            "commands": [{
-                "command_id": "cmd-5",
-                "command_type": "unknown_type",
-                "payload": {},
-            }]
-        }
+        heartbeat_data = {"commands": [cmd("unknown_type", {},
+                                           command_id="cmd-5")]}
         result = hb_service.process_commands(heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger)
         mock_client.send_command_result.assert_called_once()
         args = mock_client.send_command_result.call_args[0]
-        assert args[2]["status"] == "unknown_command:unknown_type"
+        assert args[1] == "failed"
+        assert args[3]["code"] == "unknown_command_type"
         assert result is None
 
     def test_multiple_commands(self, hb_service, mocker):
@@ -106,13 +94,12 @@ class TestProcessCommands:
         mock_client = mocker.MagicMock()
         mock_logger = mocker.MagicMock()
 
-        heartbeat_data = {
-            "commands": [
-                {"command_id": "c1", "command_type": "update_inventory", "payload": {}},
-                {"command_id": "c2", "command_type": "push_config", "payload": {"config": {"agent": {}}}},
-            ]
-        }
-        mocker.patch.object(hb_service, "_apply_config")
+        heartbeat_data = {"commands": [
+            cmd("update_inventory", {}, command_id="c1"),
+            cmd("push_config", {"config": {"agent": {"check_interval": 30}}},
+                command_id="c2"),
+        ]}
+        mocker.patch.object(HeartbeatService, "_apply_config")
         result = hb_service.process_commands(heartbeat_data, mock_inv, mock_client, mock_logger, "/path", mock_logger)
         # push_config triggers reload, so result should be "reload"
         assert result == "reload"
@@ -143,3 +130,17 @@ class TestApplyConfig:
         # Actually the code only saves if updates is non-empty, and unknown_section is not in the whitelist
         # So updates will be empty
         mock_save.assert_not_called()
+
+
+class TestHeartbeatNoUnsignedBypass:
+    def test_unsigned_restart_rejected(self, hb_service, mocker):
+        mock_client = mocker.MagicMock()
+        result = hb_service.process_commands(
+            {"commands": [cmd("restart_agent", {}, command_id="u1",
+                              sign=False)]},
+            mocker.MagicMock(), mock_client, mocker.MagicMock(),
+            "/path", mocker.MagicMock())
+        assert result is None
+        args = mock_client.send_command_result.call_args[0]
+        assert args[1] == "failed"
+        assert args[3]["code"] == "unsigned_command"

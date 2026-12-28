@@ -75,6 +75,15 @@ commands:
   firewall:
     allow_real: false
     max_ttl_seconds: 86400
+  # Ed25519-signed command envelopes (required by default). Pin the
+  # server signing public key(s): key_id -> 64-hex-char public key.
+  # Without a pinned key every command is rejected (fail-closed).
+  # required: false trusts channel auth as authorization -- insecure,
+  # migration only.
+  signing:
+    required: true
+    public_keys: {}
+    max_lifetime_seconds: 900
 
 # Screen sharing requires explicit local consent; a remote command
 # can never grant it.

@@ -8,9 +8,16 @@ Backoff: consecutive pull/report failures double the delay from
 ``poll_interval_seconds`` up to ``max_poll_interval_seconds`` with jitter;
 a successful cycle resets it.
 
+Signed authorization: the executor verifies an Ed25519-signed envelope
+(device/tenant/action/params/expiry/nonce/approval) before executing;
+the bearer token only authenticates the pull channel. Nonces are
+claimed in the persistent state store, so replay is rejected across
+restarts. Each cycle also reconciles persisted firewall blocks with
+the kernel (TTL expiry, re-apply after restart, orphan cleanup).
+
 Contract gaps this works around (see docs/COMMANDS.md): the server has no
-lease/visibility-timeout semantics we can rely on, no command signature
-and no rejected/expired statuses, so dedup, expiry and status mapping are
+lease/visibility-timeout semantics we can rely on and no
+rejected/expired statuses, so dedup, expiry and status mapping are
 enforced agent-side.
 """
 import logging
@@ -162,9 +169,10 @@ class CommandPoller:
             return summary
 
         try:
-            self.executor.expire_firewall_blocks()
+            reconciled = self.executor.reconcile_firewall()
+            summary["firewall"] = reconciled
         except Exception as exc:
-            self.logger.warning("commands.firewall_expire_failed error=%s", exc)
+            self.logger.warning("commands.firewall_reconcile_failed error=%s", exc)
 
         self._retry_unreported(summary)
 

@@ -119,6 +119,15 @@ DEFAULTS = {
             "allow_real": False,
             "max_ttl_seconds": 86400,
         },
+        "signing": {
+            # Ed25519-signed command envelopes are required by default;
+            # channel auth alone never authorizes execution. Pin the
+            # server public key(s) here (key_id -> hex). Setting
+            # required: false is an insecure migration opt-out.
+            "required": True,
+            "public_keys": {},
+            "max_lifetime_seconds": 900,
+        },
     },
     # Screen sharing (#32): consent is local-only and never grantable by
     # a remote command or push_config.

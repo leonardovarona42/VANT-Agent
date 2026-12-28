@@ -1178,7 +1178,7 @@ class AegisDlpService:
                 f"{server_url.rstrip('/')}/aegis/api/agent/dlp/threats/",
                 json={"agent_id": agent_id, "incidents": enriched},
                 headers=headers,
-                timeout=120,
+                timeout=30,
             )
             return response
         except Exception:
@@ -1193,7 +1193,8 @@ class AegisDlpService:
                 continue
             pending.append(incident)
             existing.add(fp)
-        if len(pending) > 5000:
+        pending_limit = max(100, min(int((self.cfg.get(self.module_name, {}) or {}).get("max_pending_incidents", 1000)), 5000))
+        if len(pending) > pending_limit:
             # Bounded producer buffer: overflow is counted and logged,
             # never silent. The delivery queue is the durable store;
             # this buffer should drain into it every scan cycle.
@@ -1243,7 +1244,7 @@ class AegisDlpService:
             else:
                 scan_paths.extend(policy.get("scan_paths") or [])
             monitored_extensions.update(e.lower() for e in (policy.get("monitored_extensions") or []))
-            policy_max_file_size = int(policy.get("max_file_size_mb", 10) or 10)
+            policy_max_file_size = max(1, min(int(policy.get("max_file_size_mb", 10) or 10), 25))
             max_file_size_mb = min(max_file_size_mb, policy_max_file_size)
             for rule in policy.get("rules") or []:
                 rules.append((policy, rule))
@@ -1284,7 +1285,9 @@ class AegisDlpService:
                 break
             files_to_scan.append(path)
 
-        for rf in realtime_files:
+        for rf in realtime_files[:max_files_per_scan]:
+            if len(files_to_scan) >= max_files_per_scan:
+                break
             rp = Path(rf)
             if rp.exists() and rp.suffix.lower() in monitored_extensions:
                 try:
@@ -1298,6 +1301,8 @@ class AegisDlpService:
         files_quarantined = 0
 
         for path in files_to_scan:
+            if (time.monotonic() - started_at) >= max_scan_seconds:
+                break
             try:
                 stat = path.stat()
                 cache_value = f"{stat.st_mtime_ns}:{stat.st_size}"

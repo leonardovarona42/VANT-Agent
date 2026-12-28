@@ -255,7 +255,7 @@ class VantClient:
         # queue (privacy + staleness); a failed frame is simply dropped
         # by the capture loop, which is the documented behaviour.
         payload = {"agent_id": str(agent_id), "image": image_b64}
-        return self._post(f"{self.base_url}/inventory/api/screen/upload/", payload, timeout=30)
+        return self._post(f"{self.base_url}/inventory/api/screen/upload/", payload, timeout=5)
 
     # -- queued emitters -------------------------------------------------------
     def submit_inventory(self, agent_id, hardware, software=None):

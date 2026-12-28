@@ -19,7 +19,7 @@ from typing import Any
 from vant.modules.collectors.base import CollectorBase
 
 
-_VERSION_PARTS = re.compile(r"\\d+|[A-Za-z]+")
+_VERSION_PARTS = re.compile(r"\d+|[A-Za-z]+")
 
 
 def _version_key(value: str) -> tuple:
@@ -118,7 +118,7 @@ class VulnscanCollector(CollectorBase):
             output = self._run(["dpkg-query", "-W", "-f=${binary:Package}\\t${Version}\\n"], timeout=30)
             packages = []
             for line in output.splitlines():
-                name, separator, version = line.partition("\\t")
+                name, separator, version = line.partition("\t")
                 if separator and name and version:
                     packages.append({"name": name, "version": version})
             return packages

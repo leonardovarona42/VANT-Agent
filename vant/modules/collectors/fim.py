@@ -120,7 +120,7 @@ class FIMCollector(CollectorBase):
 
     def collect(self):
         cfg = self.cfg or {}
-        policy = cfg.get("fim", {}) or {}
+        policy = cfg.get("fim", cfg) or {}
         if not policy.get("enabled", False):
             return []
         now_mono = time.monotonic()

@@ -457,22 +457,6 @@ def run_with_stop(config_path, stop_event):
         ",".join([c.source_type for c in collectors]) or "none",
     )
 
-    for c in collectors:
-        try:
-            client.upsert_source({
-                "source_id": f"{agent_cfg.get('id', 'agent')}-{c.source_type}",
-                "source_type": c.source_type,
-                "host_name": agent_cfg.get("host_name", ""),
-                "enabled": True,
-                "meta": {
-                    "host_name": agent_cfg.get("host_name", ""),
-                    "host_ip": agent_cfg.get("host_ip", ""),
-                    "agent_version": AGENT_VERSION,
-                },
-            })
-        except Exception as e:
-            logger.warning("upsert_source failed: %s", e)
-
     if inv_service and not inv_service.agent_id:
         logger.info("registering with inventory service...")
         inv_service.register(client, logger)
@@ -504,23 +488,30 @@ def run_with_stop(config_path, stop_event):
                 dlp_thread.start()
             except Exception as e:
                 logger.warning("dlp.thread start error=%s", e)
-        for c in collectors:
+        # Registro canónico de fuente de Logs (hunk extraído del PR #14):
+        # un único origen agent-scoped con source_id == agent_id, solo tras
+        # autenticar con token individual; los tipos de colector viajan en
+        # meta y en cada evento. Sin token no se registra (fail-closed).
+        if auth_token:
             try:
                 client.upsert_source({
+                    "agent_id": str(agent_id),
                     "source_id": str(agent_id),
-                    "source_type": c.source_type,
+                    "source_type": "agent_filelog",
                     "host_name": agent_cfg.get("host_name", ""),
+                    "host_ip": agent_cfg.get("host_ip", ""),
                     "enabled": True,
                     "meta": {
-                        "agent_id": str(agent_id),
                         "host_name": agent_cfg.get("host_name", ""),
                         "host_ip": agent_cfg.get("host_ip", ""),
                         "agent_version": AGENT_VERSION,
-                        "collector": c.source_type,
+                        "collector_types": [c.source_type for c in collectors],
                     },
                 })
             except Exception as e:
-                logger.warning("upsert_source failed: %s", e)
+                logger.warning("upsert_source failed agent_id=%s error=%s", agent_id, e)
+        else:
+            logger.error("agent has no individual auth token; skipping log source registration")
 
         logger.info("checking for pending config commands...")
         try:

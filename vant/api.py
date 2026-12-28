@@ -337,7 +337,7 @@ class VantClient:
         return self._emit(
             "source_upsert", source,
             dedup_id=_content_dedup("source_upsert", source),
-            direct=lambda: self._post(f"{self.base_url}/logs/api/sources/", source),
+            direct=lambda: self._post(f"{self.base_url}/logs/api/agent/sources/", source),
         )
 
     def report_services(self, agent_id, services):

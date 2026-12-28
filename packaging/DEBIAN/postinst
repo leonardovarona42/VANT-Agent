@@ -1,56 +1,28 @@
-#!/bin/bash
+#!/bin/sh
+# Non-interactive by design: enterprise installs (apt/Ansible/cloud-init)
+# must never block on a prompt, and secrets must never be typed into a
+# maintainer script. Provision /etc/vant-agent/config.yaml out of band.
 set -e
 
-CONFIG_FILE="/opt/vant-agent/etc/config.yaml"
-
-echo "--------------------------------------------------"
-echo " VANT-SIEM Agent - Installation Configuration"
-echo "--------------------------------------------------"
-
-if [ ! -f "$CONFIG_FILE" ]; then
-    echo "Configuration file not found. Let's set it up."
-
-    read -p "Server URL [https://192.168.12.46]: " SERVER_URL
-    SERVER_URL=${SERVER_URL:-https://192.168.12.46}
-
-    read -p "Service Secret: " SERVICE_SECRET
-    if [ -z "$SERVICE_SECRET" ]; then
-        echo "Error: Service Secret is required for registration."
-        exit 1
-    fi
-
-    # Create a basic config.yaml
-    cat <<EOF > "$CONFIG_FILE"
-server:
-  url: "$SERVER_URL"
-  service_secret: "$SERVICE_SECRET"
-  auth_mode: "jwt"
-agent:
-  check_interval: 60
-  heartbeat_interval: 300
-collectors:
-  syslog:
-    enabled: true
-    path: /var/log/syslog
-inventory:
-  enabled: true
-  interval: 300
-dlp:
-  enabled: true
-logging:
-  level: INFO
-  file: /var/log/vant-agent.log
-EOF
-    echo "Configuration saved to $CONFIG_FILE"
-else
-    echo "Configuration file already exists. Skipping setup."
+if ! getent passwd vant-agent >/dev/null; then
+    useradd --system --home /var/lib/vant-agent --shell /usr/sbin/nologin vant-agent || true
 fi
+install -d -o vant-agent -g vant-agent -m 0750 /var/lib/vant-agent /var/log/vant-agent
+install -d -o root -g vant-agent -m 0750 /etc/vant-agent
+if [ ! -f /etc/vant-agent/config.yaml ] && [ -f /etc/vant-agent/config.example.yaml ]; then
+    install -o root -g vant-agent -m 0600 /etc/vant-agent/config.example.yaml /etc/vant-agent/config.yaml
+fi
+chmod 0600 /etc/vant-agent/config.yaml 2>/dev/null || true
 
-echo "Configuring systemd service..."
-systemctl daemon-reload
-systemctl enable vant-agent
-systemctl start vant-agent
-
-echo "--------------------------------------------------"
-echo " VANT-SIEM Agent installed and started successfully!"
-echo "--------------------------------------------------"
+# Only touch systemd on a running system (not in chroots / dpkg --root /
+# container image builds, where systemctl would fail the whole install).
+if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then
+    systemctl daemon-reload || true
+    systemctl enable vant-agent.service || true
+    if [ "$1" = "configure" ] && [ -n "${2:-}" ]; then
+        systemctl try-restart vant-agent.service || true
+    else
+        systemctl start vant-agent.service || true
+    fi
+fi
+exit 0

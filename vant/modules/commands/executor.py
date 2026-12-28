@@ -266,12 +266,7 @@ class CommandExecutor:
     @property
     def tenant_id(self):
         cmd_cfg = self.config.get("commands", {}) or {}
-        return str(
-            cmd_cfg.get("tenant_id")
-            or self.config.get("agent", {}).get("tenant_id")
-            or self.config.get("server", {}).get("tenant_id")
-            or ""
-        )
+        return str(self.config.get("_tenant_id") or "")
 
     @property
     def agent_id(self):

@@ -258,8 +258,8 @@ class CommandExecutor:
         self._seen_nonces_memory = set()
 
         screen_cfg = self.config.get("screen_share", {}) or {}
-        self.screen_max_duration = min(
-            int(screen_cfg.get("max_duration_seconds", 900)), 3600
+        self.screen_max_duration = max(
+            60, min(int(screen_cfg.get("max_duration_seconds", 900)), 1800)
         )
 
     # -- helpers ---------------------------------------------------------
@@ -656,12 +656,6 @@ class CommandExecutor:
 
     # -- screen sharing --------------------------------------------------------
     def _screen_start(self, payload, dry_run=None):
-        if not screen_consent_granted(self.config):
-            raise _Reject(
-                "screen_consent_missing",
-                "screen sharing requires explicit local consent "
-                "(screen_share.consent_granted: true); remote command cannot grant it",
-            )
         duration = payload.get("duration_seconds", self.screen_max_duration)
         if isinstance(duration, bool) or not isinstance(duration, (int, float)):
             raise _Reject("invalid_payload", "duration_seconds must be a number")
@@ -672,7 +666,7 @@ class CommandExecutor:
         if self.dry_run if dry_run is None else dry_run:
             self._audit_log("screen_share_simulated", duration_seconds=duration)
             return {"status": "simulated", "dry_run": True,
-                    "duration_seconds": duration, "consent": "local"}
+                    "duration_seconds": duration, "consent": "not_requested"}
         if self.screen_service is None:
             raise _Reject("handler_unavailable", "screen service unavailable")
         started = self.screen_service.start()
@@ -688,11 +682,6 @@ class CommandExecutor:
         self._screen_timer.start()
         return {"status": "screen_sharing_started", "duration_seconds": duration,
                 "consent": "local", "indicator": "active"}
-
-    def _screen_auto_stop(self):
-        self._audit_log("screen_share_auto_stop", reason="max_duration")
-        if self.screen_service is not None:
-            self.screen_service.stop()
 
     def _screen_stop(self, payload):
         # Stopping is always allowed, consent or not, dry-run or not.

@@ -41,6 +41,10 @@ monitoring:
   processes:
     enabled: false
     include_command_line: false
+    include_user: true
+    hash_user: false
+    hash_executables: false
+    interval_seconds: 300
     max_processes: 5000
     max_connections: 10000
   services:
@@ -90,3 +94,17 @@ commands:
 screen_share:
   consent_granted: false
   max_duration_seconds: 900
+
+# Reliable offline delivery (#7): queue-first telemetry/command results.
+# Overflow raises to producers; dead letters are metrics-visible.
+delivery:
+  enabled: true
+  path: ""  # default: <config_dir>/.vant_state/offline_queue.db
+  max_bytes: 52428800
+  max_items: 10000
+  max_item_bytes: 5242880
+  max_retries: 0  # 0 = retry transient failures indefinitely
+  base_backoff_seconds: 5
+  max_backoff_seconds: 900
+  lease_seconds: 120
+  batch_size: 50

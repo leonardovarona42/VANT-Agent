@@ -8,7 +8,7 @@ def test_queue_order_dedup_replay(tmp_path):
     q.enqueue("logs", {"n":1}, dedup_id="a"); q.enqueue("logs", {"n":1}, dedup_id="a")
     q.enqueue("logs", {"n":2}, dedup_id="b")
     assert q.metrics()["queued_items"] == 2
-    sent=[]; assert q.replay(lambda k,p: sent.append(p["n"])) == 2 and sent==[1,2]
+    sent=[]; assert q.replay(lambda k,p: sent.append(p["n"]))["sent"] == 2 and sent==[1,2]
     assert q.metrics()["queued_items"] == 0
 
 def test_queue_quota_and_backpressure(tmp_path):
@@ -16,7 +16,7 @@ def test_queue_quota_and_backpressure(tmp_path):
     q.enqueue("logs", {"x":"y"*30}, dedup_id="a")
     with pytest.raises(QueueFull): q.enqueue("logs", {"x":"y"*30}, dedup_id="b")
     def fail(k,p): raise ConnectionError()
-    assert q.replay(fail) == 0 and q.peek()[0]["retries"] == 1
+    assert q.replay(fail)["failed"] == 1 and q.peek()[0]["retries"] == 1
 
 def _manifest(version="2.0.0", key="k"):
     m={"version":version,"sha256":"ab"*32}

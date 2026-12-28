@@ -34,7 +34,7 @@ A degraded event includes only a safe error type, not exception text or local pa
 
 The process/connection collector returns a versioned result envelope with `schema_version = 1`, `collector_status`, and `observed_at`. Process records include stable `process_guid` derived from boot time, PID and process creation time, plus parent PID, executable, user and process start time. Connection records include protocol, address family, local/remote endpoints, state, PID and the associated process GUID when the process was observed.
 
-Command-line collection remains explicit opt-in, capped to 2,048 characters per process. Process and connection counts are independently bounded. A connection that cannot be associated with a process retains a null process GUID; consumers must not infer a process identity from PID alone.
+Command-line collection remains explicit opt-in, capped to 2,048 characters per process, with secret-looking arguments redacted. Process and connection counts are independently bounded. A connection that cannot be associated with a process retains a null process GUID; consumers must not infer a process identity from PID alone. Records also carry `parent_guid`/`parent_observed`, optional executable `exe_sha256`/`exe_hash_status`, and the envelope carries `collection` degradation counters; genealogy `events` (process_created/exited, connection_opened/closed) and offline-delivery semantics are documented in `docs/OFFLINE_DELIVERY_EDR.md`.
 
 ## Privacy and limits
 

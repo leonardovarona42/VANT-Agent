@@ -1191,7 +1191,20 @@ class AegisDlpService:
                 continue
             pending.append(incident)
             existing.add(fp)
-        self.state["pending_incidents"] = pending[-5000:]
+        if len(pending) > 5000:
+            # Bounded producer buffer: overflow is counted and logged,
+            # never silent. The delivery queue is the durable store;
+            # this buffer should drain into it every scan cycle.
+            dropped = len(pending) - 5000
+            self.state["dropped_incidents"] = (
+                int(self.state.get("dropped_incidents", 0)) + dropped
+            )
+            self.logger.error(
+                "dlp.pending_overflow dropped=%d total_dropped=%d",
+                dropped, self.state["dropped_incidents"],
+            )
+            pending = pending[-5000:]
+        self.state["pending_incidents"] = pending
         _save_state(self.state_path, self.state)
         return self.state["pending_incidents"]
 

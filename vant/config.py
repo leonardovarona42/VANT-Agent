@@ -143,6 +143,23 @@ DEFAULTS = {
         "scan_interval": 30,
         "realtime_enabled": True,
     },
+    # Reliable offline delivery (#7): queue-first for all telemetry and
+    # command results. Overflow raises to producers (visible
+    # backpressure); dead letters are metrics-visible, never silent.
+    "delivery": {
+        "enabled": True,
+        "path": "",  # default: <config_dir>/.vant_state/offline_queue.db
+        "max_bytes": 50 * 1024 * 1024,
+        "max_items": 10000,
+        "max_item_bytes": 5 * 1024 * 1024,
+        "max_retries": 0,  # 0 = retry transient failures indefinitely
+        "base_backoff_seconds": 5,
+        "max_backoff_seconds": 900,
+        "lease_seconds": 120,
+        "batch_size": 50,
+        "poll_interval_seconds": 2,
+        "idle_interval_seconds": 10,
+    },
     "monitoring": {
         "enabled": False,
         "infrastructure": {
@@ -153,6 +170,10 @@ DEFAULTS = {
         "processes": {
             "enabled": False,
             "include_command_line": False,
+            "include_user": True,
+            "hash_user": False,
+            "hash_executables": False,
+            "interval_seconds": 300,
             "max_processes": 5000,
             "max_connections": 10000,
         },

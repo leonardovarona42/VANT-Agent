@@ -136,7 +136,7 @@ class InventoryService:
 
         try:
             resp = client.submit_inventory(self.agent_id, hw, sw)
-            if resp.status_code == 200:
+            if resp.status_code in (200, 202):  # 202 = durably queued (#7)
                 result = resp.json()
                 logger.info(
                     "inventory.submitted hw=%s sw=%d changed=%s",
@@ -168,8 +168,18 @@ class InventoryService:
 
     def upload_processes(self, client, agent_id, data, logger):
         try:
-            resp = client.upload_processes(agent_id, data.get("processes", []), data.get("connections", []))
-            if resp and resp.status_code == 200:
+            resp = client.upload_processes(
+                agent_id, data.get("processes", []), data.get("connections", []),
+                events=data.get("events"),
+                collector={
+                    "collector_status": data.get("collector_status"),
+                    "observed_at": data.get("observed_at"),
+                    "schema_version": data.get("schema_version"),
+                    "baseline": data.get("baseline"),
+                    "collection": data.get("collection"),
+                },
+            )
+            if resp and resp.status_code in (200, 202):
                 logger.info("processes.uploaded agent=%s procs=%d conns=%d",
                             agent_id, len(data.get("processes", [])), len(data.get("connections", [])))
             else:
@@ -190,7 +200,7 @@ class InventoryService:
             services = result.get("services", [])
             if services:
                 resp = client.report_services(self.agent_id, services)
-                if resp and resp.status_code == 200:
+                if resp and resp.status_code in (200, 202):
                     data = resp.json()
                     logger.info("services.reported count=%d events=%d",
                                 data.get("services_count", 0), data.get("events_generated", 0))

@@ -10,6 +10,8 @@ class HeartbeatService:
         self.logger = logger
         self._clock = clock or time.time
         self.interval = config.get("agent", {}).get("heartbeat_interval", 300)
+        self._edr_tracker = None
+        self._exe_hash_cache = None
 
     def process_commands(self, heartbeat_data, inventory_service, client, logger, config_path, app_logger, screen_service=None):
         """Execute heartbeat-delivered commands through the governed path.
@@ -93,18 +95,42 @@ class HeartbeatService:
         return action_result
 
     def _collect_processes(self):
+        from pathlib import Path
+
+        from vant.modules.telemetry.edr import ProcessTracker
+        from vant.modules.telemetry.hashing import ExecutableHashCache
         from vant.modules.telemetry.process import collect_process_telemetry
 
         monitoring = self.config.get("monitoring", {})
         process_cfg = monitoring.get("processes", {})
         if not bool(process_cfg.get("enabled", False)):
             return {"processes": [], "connections": [], "collector_status": "disabled"}
+        if self._exe_hash_cache is None:
+            self._exe_hash_cache = ExecutableHashCache()
         result = collect_process_telemetry(
             include_command_line=bool(process_cfg.get("include_command_line", False)),
+            include_user=bool(process_cfg.get("include_user", True)),
+            hash_user=bool(process_cfg.get("hash_user", False)),
+            hash_executables=bool(process_cfg.get("hash_executables", False)),
+            exe_hash_cache=self._exe_hash_cache,
             max_processes=process_cfg.get("max_processes", 5000),
             max_connections=process_cfg.get("max_connections", 10000),
         )
-        result["collector_status"] = "collected"
+        # Genealogy diff (create/exit, connection open/close) against the
+        # previous snapshot; state persists across restarts when the
+        # config path is known so exits are not lost on agent restart.
+        if self._edr_tracker is None:
+            config_path = self.config.get("_config_path")
+            state_path = (
+                str(Path(config_path).parent / ".vant_state" / "edr_state.json")
+                if config_path else None
+            )
+            self._edr_tracker = ProcessTracker(state_path)
+        diff = self._edr_tracker.observe(result)
+        result["events"] = diff["events"]
+        result["baseline"] = diff["baseline"]
+        if result.get("collector_status") not in ("collected", "degraded"):
+            result["collector_status"] = "collected"
         return result
 
     def _apply_config(self, config_data, config_path, logger):

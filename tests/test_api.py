@@ -110,3 +110,15 @@ class TestVantClientTls:
         sample_config_dict["server"]["tls"] = {"verify": True, "ca_cert": "/nonexistent/ca.pem"}
         c = VantClient(sample_config_dict)
         assert c.verify is True
+
+
+def test_tenant_is_never_sent_as_client_declared_header(sample_config_dict):
+    sample_config_dict["server"]["tenant_id"] = "untrusted-tenant"
+    sample_config_dict["agent"] = {"tenant_id": "untrusted-agent-tenant"}
+    sample_config_dict["commands"] = {"tenant_id": "untrusted-command-tenant"}
+    sample_config_dict["_tenant_id"] = "server-enrolled-tenant"
+    c = VantClient(sample_config_dict)
+    headers = c._headers()
+    assert headers["Authorization"] if c.token else "Authorization" not in headers
+    assert "X-Tenant-ID" not in headers
+    assert c.tenant_id == "server-enrolled-tenant"

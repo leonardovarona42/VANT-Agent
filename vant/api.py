@@ -97,12 +97,8 @@ class VantClient:
 
         self.token = cfg.get("_auth_token", "") or server.get("auth_token", "")
         self.service_secret = server.get("service_secret", "")
-        self.tenant_id = str(
-            (cfg.get("commands", {}) or {}).get("tenant_id")
-            or cfg.get("agent", {}).get("tenant_id")
-            or server.get("tenant_id")
-            or ""
-        )
+        # Tenant identity is server-issued during enrollment, never client-declared.
+        self.tenant_id = str(cfg.get("_tenant_id") or "")
         self.queue = queue
 
         self._session = requests.Session()
@@ -124,6 +120,9 @@ class VantClient:
     def set_token(self, token):
         self.token = token
 
+    def set_tenant_id(self, tenant_id):
+        self.tenant_id = str(tenant_id or "")
+
     def _headers(self, include_bootstrap=False):
         """Bootstrap secret only for enrollment; telemetry uses agent token (#9/#17)."""
         h = {"Content-Type": "application/json"}
@@ -131,8 +130,7 @@ class VantClient:
             h["X-Service-Secret"] = self.service_secret
         elif self.token:
             h["Authorization"] = f"Bearer {self.token}"
-        if self.tenant_id:
-            h["X-Tenant-ID"] = self.tenant_id
+        # The server derives tenant scope from the enrolled agent credential.
         return h
 
     @property

@@ -139,11 +139,15 @@ class TestAegisDlpIncidentQueue:
         svc.clear_pending_incidents()
         assert svc.peek_pending_incidents() == []
 
-    def test_max_5000_pending(self, tmp_path):
-        svc = AegisDlpService(str(tmp_path / "config.yaml"), {"aegis_dlp": {"enabled": True}})
-        incidents = [{"fingerprint": f"inc-{i}"} for i in range(6000)]
+    def test_pending_queue_is_bounded_by_config(self, tmp_path):
+        svc = AegisDlpService(
+            str(tmp_path / "config.yaml"),
+            {"aegis_dlp": {"enabled": True, "max_pending_incidents": 200}},
+        )
+        incidents = [{"fingerprint": f"inc-{i}"} for i in range(600)]
         svc.queue_incidents(incidents)
-        assert len(svc.peek_pending_incidents()) == 5000
+        assert len(svc.peek_pending_incidents()) == 200
+        assert svc.state["dropped_incidents"] == 400
 
 
 class TestAegisDlpScan:
@@ -312,3 +316,19 @@ class TestAegisDlpGatewayContract:
         assert post.call_args.args[0] == "https://vant.example/aegis/api/agent/dlp/threats/"
         assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer agent-token"
         assert post.call_args.kwargs["json"]["agent_id"] == "agent-42"
+
+
+def test_submit_threats_does_not_upload_file_contents_by_default(tmp_path, mocker):
+    from vant.modules.dlp import aegis
+
+    target = tmp_path / "private.txt"
+    target.write_text("private confidential content", encoding="utf-8")
+    svc = AegisDlpService(str(tmp_path / "config.yaml"), {"aegis_dlp": {"enabled": True}})
+    response = mocker.Mock(status_code=200)
+    post = mocker.patch.object(aegis.requests, "post", return_value=response)
+    svc.submit_threats(
+        "https://siem.example", "agent-token", "agent-1",
+        [{"fingerprint": "one", "file_path": str(target)}],
+    )
+    submitted = post.call_args.kwargs["json"]["incidents"][0]
+    assert "file_content_base64" not in submitted

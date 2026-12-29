@@ -30,7 +30,7 @@ DLP_SCAN_INTERVAL = 30
 def run_tray_mode(config_path):
     import threading
     try:
-        from PyQt6 import QtWidgets, QtGui
+        from PyQt6 import QtWidgets, QtGui, QtCore
     except ImportError:
         print("Error: PyQt6 is required for tray mode. Install with: pip install PyQt6")
         sys.exit(1)
@@ -43,11 +43,58 @@ def run_tray_mode(config_path):
         def set(self):
             self._event.set()
 
+    class _ScreenConsentBridge(QtCore.QObject):
+        consent_requested = QtCore.pyqtSignal(object)
+        indicator_changed = QtCore.pyqtSignal(bool, str)
+
+        def __init__(self, tray):
+            super().__init__(tray)
+            self.tray = tray
+            self.consent_requested.connect(self._show_consent)
+            self.indicator_changed.connect(self._update_indicator)
+
+        @QtCore.pyqtSlot(object)
+        def _show_consent(self, request):
+            context = request.get("context", {})
+            duration = int(context.get("max_duration_seconds", 900))
+            agent = str(context.get("agent_id", "unknown"))
+            answer = QtWidgets.QMessageBox.question(
+                None, "VANT — Screen sharing consent",
+                f"VANT-SIEM requests screen sharing for agent {agent}.\\n"
+                f"Maximum session duration: {duration} seconds.\\n\\n"
+                "Allow this session? Sharing stops automatically at expiry. "
+                "You can stop it from the VANT tray menu.",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No,
+            )
+            request["approved"] = answer == QtWidgets.QMessageBox.Yes
+            request["event"].set()
+
+        @QtCore.pyqtSlot(bool, str)
+        def _update_indicator(self, active, text):
+            if active:
+                self.tray.setToolTip(text)
+                self.tray.showMessage("VANT-SIEM", text, QtWidgets.QSystemTrayIcon.Information, 5000)
+            else:
+                self.tray.setToolTip("VANT-SIEM Agent v" + AGENT_VERSION)
+
+        def ask(self, context):
+            request = {"context": context, "event": threading.Event(), "approved": False}
+            self.consent_requested.emit(request)
+            if not request["event"].wait(60):
+                return False
+            return request["approved"]
+
+        def set_indicator(self, active, text):
+            self.indicator_changed.emit(bool(active), str(text))
+
+
     class TrayApp(QtWidgets.QSystemTrayIcon):
         def __init__(self, cfg_path):
             super().__init__()
             self.config_path = cfg_path
             self.stop = _Stop()
+            self.screen_consent = _ScreenConsentBridge(self)
             icon = QtGui.QIcon()
             cfg_dir = Path(cfg_path).parent
             base = Path(getattr(sys, "_MEIPASS", str(Path(__file__).parent.parent)))
@@ -83,7 +130,11 @@ def run_tray_mode(config_path):
 
         def _run(self, stop_ev):
             while not stop_ev.is_set():
-                reason = run_with_stop(self.config_path, stop_ev)
+                reason = run_with_stop(
+                    self.config_path, stop_ev,
+                    local_consent_callback=self.screen_consent.ask,
+                    indicator_callback=self.screen_consent.set_indicator,
+                )
                 if stop_ev.is_set() or reason != "restart":
                     break
 
@@ -199,6 +250,21 @@ def build_collectors(cfg, logger):
         except Exception as e:
             logger.warning("fim collector failed to load: %s", e)
 
+    if collectors_cfg.get("ndr", {}).get("enabled"):
+        try:
+            from vant.modules.collectors.ndr import NDRCollector
+            collectors.append(NDRCollector(collectors_cfg["ndr"], agent_cfg))
+        except Exception as e:
+            logger.warning("ndr collector failed to load: %s", e)
+
+    probes_cfg = mon_cfg.get("probes", {})
+    if probes_cfg.get("enabled"):
+        try:
+            from vant.modules.collectors.probes import ProbeCollector
+            collectors.append(ProbeCollector(probes_cfg, agent_cfg))
+        except Exception as e:
+            logger.warning("probe collector failed to load: %s", e)
+
     if collectors_cfg.get("vulnscan", {}).get("enabled"):
         try:
             from vant.modules.collectors.vulnscan import VulnscanCollector
@@ -301,7 +367,7 @@ def _watchdog_thread(stop_event, logger):
         time.sleep(10)
     logger.info("watchdog.stopped")
 
-def run_with_stop(config_path, stop_event):
+def run_with_stop(config_path, stop_event, *, local_consent_callback=None, indicator_callback=None):
     cfg = load_config(config_path)
     cfg["_config_path"] = config_path
     logger = configure_logging(cfg.get("logging", {}), config_path)
@@ -471,7 +537,11 @@ def run_with_stop(config_path, stop_event):
         logger.info("agent registered id=%s has_token=%s", agent_id, bool(auth_token))
         try:
             from vant.modules.screen.service import ScreenCaptureService
-            screen_service = ScreenCaptureService(cfg, client, agent_id, logger)
+            screen_service = ScreenCaptureService(
+                cfg, client, agent_id, logger,
+                local_consent_callback=local_consent_callback,
+                indicator_callback=indicator_callback,
+            )
             logger.info("screen.service initialized")
         except Exception as e:
             logger.warning("screen.service init error=%s", e)
@@ -685,6 +755,19 @@ def run_with_stop(config_path, stop_event):
                     # Log the alert
                     for rule in matching_rules:
                         logger.info(f"RULE MATCH: {rule.rule_id} - {rule.title}")
+
+            # Schema-validate before sending (#5/#18): invalid events
+            # are counted and dropped locally, never sent malformed.
+            try:
+                from vant.modules.telemetry.schema import normalize_batch
+                batch, rejected = normalize_batch(
+                    batch, agent_id=str(agent_id or ""),
+                    host_name=agent_cfg.get("host_name", ""))
+                if rejected:
+                    logger.warning("telemetry.schema_rejected count=%s",
+                                   len(rejected))
+            except Exception as e:
+                logger.warning("telemetry.schema_validation_failed error=%s", e)
 
             # Send original events and alert events
             try:

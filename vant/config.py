@@ -95,6 +95,18 @@ DEFAULTS = {
         "journald": {"enabled": False},
         "postgres": {"enabled": False, "path": ""},
         "file_logs": {"enabled": False, "items": []},
+        "fim": {"enabled": False, "paths": [], "recursive": True},
+        "vulnscan": {"enabled": False, "rules": []},
+        # NDR/XDR/UEBA (#18): metadata only, no payload capture, opt-in.
+        "ndr": {
+            "enabled": False, "flow_enabled": True,
+            "dns_log_path": "", "tls_log_path": "", "auth_log_path": "",
+            "allow_domains": [], "deny_domains": [],
+            "domain_redaction": "none", "dns_volume_threshold": 100,
+            "budget": {"max_events_per_cycle": 1000,
+                       "max_bytes_per_cycle": 1048576,
+                       "min_interval_seconds": 15},
+        },
     },
     "inventory": {
         "enabled": True,
@@ -119,6 +131,10 @@ DEFAULTS = {
             "allow_real": False,
             "max_ttl_seconds": 86400,
         },
+        # EDR actions (#6): quarantine dry-run unless locally opted in
+        # AND dry_run is false; paths only under allow_roots.
+        "edr": {"allow_roots": [], "quarantine_dir": "",
+                "allow_real_quarantine": False},
         "signing": {
             # Ed25519-signed command envelopes are required by default;
             # channel auth alone never authorizes execution. Pin the
@@ -183,7 +199,19 @@ DEFAULTS = {
             "check_apt_updates": True,
             "apt_check_interval": 86400,
         },
+        # HTTP/TCP/DNS probes + certificate expiry (#12), allowlisted.
+        "probes": {
+            "enabled": False, "timeout_seconds": 5, "allow_hosts": [],
+            "cert_warn_days": 30, "targets": [],
+            "budget": {"max_events_per_cycle": 256,
+                       "min_interval_seconds": 60},
+        },
     },
+    # Credential lifecycle (#9): rotation windows; server owns issuance.
+    "identity": {"rotate_before_seconds": 86400,
+                 "max_age_seconds": 2592000},
+    # Tamper baseline (#8): paths hashed and compared each cycle.
+    "tamper": {"enabled": False, "paths": []},
     "logging": {
         "level": "INFO",
         "file": "vant-agent.log",

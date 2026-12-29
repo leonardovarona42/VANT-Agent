@@ -28,6 +28,7 @@ from vant.modules.telemetry.hashing import (
     DEFAULT_MAX_HASH_BYTES,
     ExecutableHashCache,
     hash_executable,
+    signer_status,
 )
 
 _SECRET_ARG = re.compile(
@@ -170,6 +171,7 @@ def collect_process_telemetry(
                     )
                     item["exe_sha256"] = result["sha256"]
                     item["exe_hash_status"] = result["status"]
+                    item.update(signer_status(item["executable"]))
                 processes.append(item)
                 process_by_pid[int(pid)] = item
             except psutil.AccessDenied:

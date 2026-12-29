@@ -39,13 +39,12 @@ _nonce_counter = [0]
 
 def make_config(**overrides):
     cfg = {
-        "server": {"url": "http://localhost:8000", "auth_token": "tok",
-                   "tenant_id": "tenant-1"},
-        "agent": {"id": "agent-1", "tenant_id": "tenant-1"},
+        "server": {"url": "http://localhost:8000", "auth_token": "tok"},
+        "agent": {"id": "agent-1"}, 
+        "_tenant_id": "tenant-1",
         "commands": {
             "enabled": True,
             "dry_run": True,
-            "tenant_id": "tenant-1",
             "poll_interval_seconds": 30,
             "max_poll_interval_seconds": 600,
             "command_ttl_seconds": 900,
@@ -164,7 +163,7 @@ class TestStatusMapping:
         url, payload = post.call_args[0]
         assert url.endswith("/inventory/api/commands/pull/")
         assert payload == {"agent_id": "agent-1"}
-        assert client._headers()["X-Tenant-ID"] == "tenant-1"
+        assert "X-Tenant-ID" not in client._headers()  # tenant derived server-side from token (#17)
 
     def test_send_command_result_maps_status(self, mocker):
         client = VantClient(make_config())
@@ -464,32 +463,16 @@ class TestFirewallAdapters:
 # ---------------------------------------------------------------------------
 
 class TestScreenConsent:
-    def test_consent_requires_literal_true(self):
-        assert screen_consent_granted(make_config()) is False
-        assert screen_consent_granted(
-            make_config(screen_share={"consent_granted": "yes"})) is False
-        assert screen_consent_granted(
-            make_config(screen_share={"consent_granted": True})) is True
-
-    def test_start_without_consent_rejected_even_dry_run(self):
+    def test_dry_run_never_requests_or_assumes_local_consent(self):
         service = mock.Mock(is_active=False)
         outcome = executor(screen_service=service).execute(
-            cmd("start_screen_share"))
-        assert outcome.status == "rejected"
-        assert outcome.error["code"] == "screen_consent_missing"
-        service.start.assert_not_called()
-
-    def test_start_with_consent_dry_run_simulated(self):
-        cfg = make_config(screen_share={"consent_granted": True})
-        service = mock.Mock(is_active=False)
-        outcome = executor(cfg, screen_service=service).execute(
             cmd("start_screen_share", {"duration_seconds": 120}))
         assert outcome.result["status"] == "simulated"
+        assert outcome.result["consent"] == "not_requested"
         service.start.assert_not_called()
 
-    def test_start_with_consent_real_starts_and_audits(self):
-        cfg = make_config(commands={"dry_run": False},
-                          screen_share={"consent_granted": True})
+    def test_real_start_delegates_to_local_consent_service(self):
+        cfg = make_config(commands={"dry_run": False})
         service = mock.Mock(is_active=False)
         service.start.return_value = True
         events = []
@@ -501,9 +484,17 @@ class TestScreenConsent:
         service.start.assert_called_once()
         assert "screen_share_started" in events
 
+    def test_real_start_rejected_when_local_service_denies(self):
+        cfg = make_config(commands={"dry_run": False})
+        service = mock.Mock(is_active=False)
+        service.start.return_value = False
+        outcome = executor(cfg, screen_service=service).execute(
+            cmd("start_screen_share", {"duration_seconds": 60}))
+        assert outcome.status == "rejected"
+        assert outcome.error["code"] == "screen_consent_missing"
+
     def test_duration_bounded_by_local_max(self):
-        cfg = make_config(screen_share={"consent_granted": True,
-                                        "max_duration_seconds": 300})
+        cfg = make_config(screen_share={"max_duration_seconds": 300})
         outcome = executor(cfg).execute(
             cmd("start_screen_share", {"duration_seconds": 301}))
         assert outcome.status == "rejected"
@@ -523,8 +514,23 @@ class TestScreenConsent:
         assert service.is_active is False
         assert service.indicator_active is False
 
-    def test_heartbeat_legacy_screen_requires_consent(self, tmp_path):
+    def test_screen_service_calls_local_consent_and_indicator(self, monkeypatch):
+        from vant.modules.screen.service import ScreenCaptureService
+        logger = mock.Mock()
+        states = []
+        service = ScreenCaptureService(
+            make_config(), mock.Mock(), "agent-1", logger,
+            local_consent_callback=lambda context: True,
+            indicator_callback=lambda active, text: states.append(active),
+        )
+        monkeypatch.setattr(service, "_capture_loop", lambda: None)
+        assert service.start() is True
+        service.stop()
+        assert states == [True, False]
+
+    def test_heartbeat_legacy_screen_requires_local_service_approval(self, tmp_path):
         cfg = make_config(commands={"state_path": str(tmp_path / "s.json")})
+        cfg["commands"]["dry_run"] = False
         hb = HeartbeatService(cfg, None, clock=lambda: NOW)
         client = mock.Mock()
         screen = mock.Mock()
@@ -595,9 +601,7 @@ class TestPoller:
 
     @pytest.mark.parametrize("mutate", [
         lambda c: c["server"].update(auth_token=""),
-        lambda c: (c["commands"].update(tenant_id=""),
-                   c["agent"].update(tenant_id=""),
-                   c["server"].update(tenant_id="")),
+        lambda c: c.update(_tenant_id=""),
     ])
     def test_fail_closed_without_token_or_tenant(self, tmp_path, mutate):
         cfg = make_config()

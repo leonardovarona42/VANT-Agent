@@ -106,3 +106,35 @@ def log_file_factory(tmp_path):
         p.write_text(contents, encoding="utf-8")
         return str(p)
     return _make
+
+
+def pytest_runtest_logreport(report):
+    """Surface failures as GitHub Actions annotations (CI diagnostics).
+
+    Job logs need admin rights to download; annotations are readable via
+    the check-runs API, so a red matrix job names its failing tests.
+    """
+    import os
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    if report.failed:
+        detail = ""
+        try:
+            detail = str(report.longrepr).splitlines()[-1][:300]
+        except Exception:
+            pass
+        os.write(1, f"::error title=pytest failure::{report.nodeid} :: {detail}\n".encode())
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    import os
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    for report in terminalreporter.stats.get("failed", []):
+        detail = ""
+        try:
+            detail = str(report.longrepr).splitlines()[-1][:300]
+        except Exception:
+            pass
+        terminalreporter.write_line(
+            f"::error title=pytest failure::{report.nodeid} :: {detail}")

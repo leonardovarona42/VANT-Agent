@@ -70,6 +70,10 @@ KNOWN_TYPES = {
     "stop_screen_share",
     "block_ip",
     "unblock_ip",
+    "query_process",
+    "collect_evidence",
+    "quarantine_file",
+    "release_quarantine",
 }
 
 # Never executed, even if local config tries to allowlist them.
@@ -80,10 +84,12 @@ FORBIDDEN_TYPES = {
 
 READ_ONLY_TYPES = {
     "update_inventory", "collect_processes", "list_services", "list_apt_updates",
+    "query_process",
 }
 DESTRUCTIVE_TYPES = {
     "push_config", "restart_agent", "stop_agent", "block_ip", "unblock_ip",
-    "start_screen_share",
+    "start_screen_share", "quarantine_file", "release_quarantine",
+    "collect_evidence",
 }
 # Types that require a signed approval_id inside the envelope (#16).
 APPROVAL_REQUIRED_TYPES = DESTRUCTIVE_TYPES | {"update_agent"}
@@ -119,6 +125,10 @@ _ALLOWED_KEYS = {
     "stop_screen_share": set(),
     "block_ip": {"target", "ip", "cidr", "direction", "protocol", "port"},
     "unblock_ip": {"target", "ip", "cidr", "direction", "protocol", "port", "rule_name"},
+    "query_process": {"pid"},
+    "collect_evidence": {"paths"},
+    "quarantine_file": {"path"},
+    "release_quarantine": {"quarantine_id"},
 }
 _FORBIDDEN_PAYLOAD_KEYS = {
     "script", "command", "cmd", "shell", "powershell", "exec", "code",
@@ -258,20 +268,15 @@ class CommandExecutor:
         self._seen_nonces_memory = set()
 
         screen_cfg = self.config.get("screen_share", {}) or {}
-        self.screen_max_duration = min(
-            int(screen_cfg.get("max_duration_seconds", 900)), 3600
+        self.screen_max_duration = max(
+            60, min(int(screen_cfg.get("max_duration_seconds", 900)), 1800)
         )
 
     # -- helpers ---------------------------------------------------------
     @property
     def tenant_id(self):
         cmd_cfg = self.config.get("commands", {}) or {}
-        return str(
-            cmd_cfg.get("tenant_id")
-            or self.config.get("agent", {}).get("tenant_id")
-            or self.config.get("server", {}).get("tenant_id")
-            or ""
-        )
+        return str(self.config.get("_tenant_id") or "")
 
     @property
     def agent_id(self):
@@ -496,6 +501,9 @@ class CommandExecutor:
         if handler is not None and command_type in READ_ONLY_TYPES | {"collect_logs"}:
             return handler(payload) or {"status": "ok"}
 
+        if command_type in ("query_process", "collect_evidence",
+                            "quarantine_file", "release_quarantine"):
+            return self._edr_action(command_type, payload, dry_run=dry_run)
         if command_type in READ_ONLY_TYPES:
             return self._read_only(command_type, payload)
         if command_type == "collect_logs":
@@ -659,14 +667,41 @@ class CommandExecutor:
         """Rollback blocks whose TTL elapsed. Returns expired rule names."""
         return self.reconcile_firewall(now=now)["expired"]
 
+    # -- EDR actions (#6) ------------------------------------------------------
+    def _edr_action(self, command_type, payload, dry_run=None):
+        from vant.modules.commands.edr_actions import (
+            EDRActionError, Quarantine, collect_evidence, query_process,
+        )
+        if dry_run is None:
+            dry_run = self.dry_run
+        edr_cfg = (self.config.get("commands", {}) or {}).get("edr", {}) or {}
+        allow_roots = edr_cfg.get("allow_roots") or []
+        allow_real = (not dry_run) and edr_cfg.get("allow_real_quarantine") is True
+        try:
+            if command_type == "query_process":
+                return query_process(payload.get("pid"))
+            if command_type == "collect_evidence":
+                paths = payload.get("paths")
+                if not isinstance(paths, list) or not paths:
+                    raise _Reject("invalid_payload", "paths must be a non-empty list")
+                return collect_evidence(paths, allow_roots)
+            quarantine = Quarantine(
+                edr_cfg.get("quarantine_dir") or ".vant_quarantine", allow_roots)
+            if command_type == "quarantine_file":
+                result = quarantine.quarantine(
+                    payload.get("path"), dry_run=dry_run, allow_real=allow_real)
+            else:
+                result = quarantine.release(
+                    payload.get("quarantine_id"), dry_run=dry_run,
+                    allow_real=allow_real)
+            self._audit_log(command_type, dry_run=result["dry_run"],
+                            quarantine_id=result["quarantine_id"])
+            return result
+        except EDRActionError as exc:
+            raise _Reject("edr_action_rejected", str(exc))
+
     # -- screen sharing --------------------------------------------------------
     def _screen_start(self, payload, dry_run=None):
-        if not screen_consent_granted(self.config):
-            raise _Reject(
-                "screen_consent_missing",
-                "screen sharing requires explicit local consent "
-                "(screen_share.consent_granted: true); remote command cannot grant it",
-            )
         duration = payload.get("duration_seconds", self.screen_max_duration)
         if isinstance(duration, bool) or not isinstance(duration, (int, float)):
             raise _Reject("invalid_payload", "duration_seconds must be a number")
@@ -677,7 +712,7 @@ class CommandExecutor:
         if self.dry_run if dry_run is None else dry_run:
             self._audit_log("screen_share_simulated", duration_seconds=duration)
             return {"status": "simulated", "dry_run": True,
-                    "duration_seconds": duration, "consent": "local"}
+                    "duration_seconds": duration, "consent": "not_requested"}
         if self.screen_service is None:
             raise _Reject("handler_unavailable", "screen service unavailable")
         started = self.screen_service.start()
@@ -695,9 +730,11 @@ class CommandExecutor:
                 "consent": "local", "indicator": "active"}
 
     def _screen_auto_stop(self):
-        self._audit_log("screen_share_auto_stop", reason="max_duration")
+        self._screen_timer = None
+        was_active = bool(getattr(self.screen_service, "is_active", False))
         if self.screen_service is not None:
             self.screen_service.stop()
+        self._audit_log("screen_share_auto_stopped", was_active=was_active)
 
     def _screen_stop(self, payload):
         # Stopping is always allowed, consent or not, dry-run or not.

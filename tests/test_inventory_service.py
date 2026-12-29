@@ -149,3 +149,23 @@ class TestInventoryServiceHash:
         h1 = inv_service._hash_hw({"serial_number": "A", "cpu_model": "Intel", "ram_total_gb": 16})
         h2 = inv_service._hash_hw({"serial_number": "B", "cpu_model": "Intel", "ram_total_gb": 16})
         assert h1 != h2
+
+
+def test_enrollment_persists_server_issued_tenant_and_token(inv_service, mocker, mock_response):
+    response = mock_response(status_code=201, json_data={
+        "agent_id": "agent-server-id",
+        "auth_token": "issued-token",
+        "tenant_id": "tenant-server-id",
+        "created": True,
+    })
+    client = mocker.MagicMock()
+    client.register_agent.return_value = response
+    result = inv_service.register(client, mocker.MagicMock())
+    assert result is True
+    assert inv_service.config["_tenant_id"] == "tenant-server-id"
+    assert inv_service.config["_auth_token"] == "issued-token"
+    client.set_token.assert_called_once_with("issued-token")
+    client.set_tenant_id.assert_called_once_with("tenant-server-id")
+    restored = InventoryService(inv_service.config)
+    assert restored.agent_id == "agent-server-id"
+    assert restored.config["_tenant_id"] == "tenant-server-id"

@@ -8,12 +8,20 @@ import psutil
 from vant.modules.collectors.base import CollectorBase
 
 
+def _capabilities():
+    try:
+        from vant.modules.telemetry.budget import capability_report
+        return capability_report()["capabilities"]
+    except Exception:
+        return {}
+
+
 class InfrastructureMetricsCollector(CollectorBase):
     source_type = "infrastructure_metrics"
 
     def __init__(self, cfg=None, agent_cfg=None):
         super().__init__(cfg, agent_cfg)
-        self._last_collected = 0.0
+        self._last_collected = None
 
     def collect(self):
         if not self.cfg.get("enabled", False):
@@ -23,7 +31,7 @@ class InfrastructureMetricsCollector(CollectorBase):
             interval = min(max(int(self.cfg.get("interval", 60)), 15), 86400)
         except (TypeError, ValueError):
             interval = 60
-        if self._last_collected and monotonic_now - self._last_collected < interval:
+        if self._last_collected is not None and monotonic_now - self._last_collected < interval:
             return []
         self._last_collected = monotonic_now
         now = datetime.now(timezone.utc).isoformat()
@@ -76,6 +84,7 @@ class InfrastructureMetricsCollector(CollectorBase):
                 "disks": disks,
                 "network_interfaces": interfaces,
                 "boot_time": datetime.fromtimestamp(psutil.boot_time(), timezone.utc).isoformat(),
+                "capabilities": _capabilities(),
             }
             return [{
                 "source_type": self.source_type,

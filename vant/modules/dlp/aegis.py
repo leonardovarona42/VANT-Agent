@@ -1156,13 +1156,15 @@ class AegisDlpService:
     def submit_threats(self, server_url, token, agent_id, incidents):
         if not server_url or not incidents:
             return None
-        max_upload = int(self.cfg.get(self.module_name, {}).get("max_upload_size_mb", 10) or 10)
+        dlp_cfg = self.cfg.get(self.module_name, {}) or {}
+        max_upload = max(1, min(int(dlp_cfg.get("max_upload_size_mb", 2) or 2), 5))
         max_upload_bytes = max_upload * 1024 * 1024
+        include_file_content = dlp_cfg.get("include_file_content_upload") is True
         enriched = []
         for inc in incidents:
             item = dict(inc)
             file_path = item.get("file_path", "")
-            if file_path and max_upload_bytes > 0:
+            if include_file_content and file_path and max_upload_bytes > 0:
                 try:
                     p = Path(file_path)
                     if p.exists() and p.stat().st_size <= max_upload_bytes:
@@ -1176,7 +1178,7 @@ class AegisDlpService:
                 f"{server_url.rstrip('/')}/aegis/api/agent/dlp/threats/",
                 json={"agent_id": agent_id, "incidents": enriched},
                 headers=headers,
-                timeout=120,
+                timeout=30,
             )
             return response
         except Exception:
@@ -1191,11 +1193,12 @@ class AegisDlpService:
                 continue
             pending.append(incident)
             existing.add(fp)
-        if len(pending) > 5000:
+        pending_limit = max(100, min(int((self.cfg.get(self.module_name, {}) or {}).get("max_pending_incidents", 1000)), 5000))
+        if len(pending) > pending_limit:
             # Bounded producer buffer: overflow is counted and logged,
             # never silent. The delivery queue is the durable store;
             # this buffer should drain into it every scan cycle.
-            dropped = len(pending) - 5000
+            dropped = len(pending) - pending_limit
             self.state["dropped_incidents"] = (
                 int(self.state.get("dropped_incidents", 0)) + dropped
             )
@@ -1203,7 +1206,7 @@ class AegisDlpService:
                 "dlp.pending_overflow dropped=%d total_dropped=%d",
                 dropped, self.state["dropped_incidents"],
             )
-            pending = pending[-5000:]
+            pending = pending[-pending_limit:]
         self.state["pending_incidents"] = pending
         _save_state(self.state_path, self.state)
         return self.state["pending_incidents"]
@@ -1228,9 +1231,9 @@ class AegisDlpService:
         scan_paths = []
         default_paths = [str(p) for p in _default_paths()]
         monitored_extensions = set()
-        max_file_size_mb = int(dlp_cfg.get("max_file_size_mb", 25) or 25)
-        max_files_per_scan = int(dlp_cfg.get("max_files_per_scan", 12000) or 12000)
-        max_scan_seconds = int(dlp_cfg.get("max_scan_seconds", 0) or 0)
+        max_file_size_mb = max(1, min(int(dlp_cfg.get("max_file_size_mb", 10) or 10), 25))
+        max_files_per_scan = max(1, min(int(dlp_cfg.get("max_files_per_scan", 2000) or 2000), 12000))
+        max_scan_seconds = max(1, min(int(dlp_cfg.get("max_scan_seconds", 60) or 60), 300))
         realtime_enabled = dlp_cfg.get("realtime_enabled", True)
         quarantine_enabled = dlp_cfg.get("quarantine_enabled", True)
 
@@ -1241,7 +1244,7 @@ class AegisDlpService:
             else:
                 scan_paths.extend(policy.get("scan_paths") or [])
             monitored_extensions.update(e.lower() for e in (policy.get("monitored_extensions") or []))
-            policy_max_file_size = int(policy.get("max_file_size_mb", 10) or 10)
+            policy_max_file_size = max(1, min(int(policy.get("max_file_size_mb", 10) or 10), 25))
             max_file_size_mb = min(max_file_size_mb, policy_max_file_size)
             for rule in policy.get("rules") or []:
                 rules.append((policy, rule))
@@ -1282,7 +1285,9 @@ class AegisDlpService:
                 break
             files_to_scan.append(path)
 
-        for rf in realtime_files:
+        for rf in realtime_files[:max_files_per_scan]:
+            if len(files_to_scan) >= max_files_per_scan:
+                break
             rp = Path(rf)
             if rp.exists() and rp.suffix.lower() in monitored_extensions:
                 try:
@@ -1296,6 +1301,8 @@ class AegisDlpService:
         files_quarantined = 0
 
         for path in files_to_scan:
+            if (time.monotonic() - started_at) >= max_scan_seconds:
+                break
             try:
                 stat = path.stat()
                 cache_value = f"{stat.st_mtime_ns}:{stat.st_size}"

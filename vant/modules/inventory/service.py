@@ -21,7 +21,13 @@ class InventoryService:
         self._load_state()
 
     def _get_state_dir(self):
-        return Path(os.path.dirname(self.config.get("_config_path", "."))) / ".vant_state"
+        path = Path(os.path.dirname(self.config.get("_config_path", "."))) / ".vant_state"
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+        return path
 
     def _load_state(self):
         state_file = self._state_dir / "inventory_state.json"
@@ -33,10 +39,21 @@ class InventoryService:
                 self._state = {}
         else:
             self._state = {}
+        self.agent_id = self._state.get("agent_id")
+        if self._state.get("auth_token"):
+            self.config["_auth_token"] = self._state["auth_token"]
+        if self._state.get("tenant_id"):
+            self.config["_tenant_id"] = self._state["tenant_id"]
 
     def _save_state(self):
         state_file = self._state_dir / "inventory_state.json"
-        state_file.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
+        temporary = state_file.with_name(f".{state_file.name}.tmp")
+        temporary.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, state_file)
 
     @property
     def config_version(self):
@@ -75,9 +92,18 @@ class InventoryService:
                     self._state["agent_id"] = self.agent_id
                     self._save_state()
                 auth_token = result.get("auth_token", "")
+                tenant_id = result.get("tenant_id", "")
                 if auth_token:
                     self._state["auth_token"] = auth_token
-                    self._save_state()
+                    self.config["_auth_token"] = auth_token
+                    if hasattr(client, "set_token"):
+                        client.set_token(auth_token)
+                if tenant_id:
+                    self._state["tenant_id"] = str(tenant_id)
+                    self.config["_tenant_id"] = str(tenant_id)
+                    if hasattr(client, "set_tenant_id"):
+                        client.set_tenant_id(tenant_id)
+                self._save_state()
                 logger.info(
                     "inventory.registered id=%s created=%s has_token=%s",
                     self.agent_id, result.get("created", False), bool(auth_token),

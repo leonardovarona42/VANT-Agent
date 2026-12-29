@@ -108,3 +108,26 @@ delivery:
   max_backoff_seconds: 900
   lease_seconds: 120
   batch_size: 50
+
+# NDR/XDR/UEBA endpoint collector (#18): metadata only, no payload.
+# DNS/TLS only from allowlisted local JSON-lines log sources.
+# collectors:
+#   ndr:
+#     enabled: false
+#     flow_enabled: true
+#     dns_log_path: ""
+#     tls_log_path: ""
+#     auth_log_path: ""
+#     allow_domains: []
+#     deny_domains: []
+#     domain_redaction: none   # none | registrable | hash
+#
+# Probes + certificate expiry (#12), allowlisted targets only.
+# monitoring:
+#   probes:
+#     enabled: false
+#     allow_hosts: []
+#     cert_warn_days: 30
+#     targets:
+#       - {type: tcp, host: example.com, port: 443}
+#       - {type: certificate, host: example.com, port: 443}

@@ -104,3 +104,41 @@ def hash_executable(path, cache=None, max_bytes=DEFAULT_MAX_HASH_BYTES):
         cache.put(key, value)
     return {"sha256": value, "status": "ok", "size": before.st_size,
             "cached": False}
+
+
+def signer_status(path):
+    """Authenticode presence for PE files, parsed without a shell (#11).
+
+    Returns ``signed_present`` only when the PE certificate table is
+    non-empty; that proves a signature blob exists, NOT that the chain
+    validates (chain validation needs the Windows trust APIs and is
+    reported as such).  Non-PE files (typical Linux ELF) return
+    ``not_pe``; nothing is inferred from the filename.
+    """
+    import struct
+    if not path:
+        return {"signer_status": "no_path", "signer": None}
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+            if len(head) < 64 or head[:2] != b"MZ":
+                return {"signer_status": "not_pe", "signer": None}
+            pe_offset = struct.unpack_from("<I", head, 0x3C)[0]
+            fh.seek(pe_offset)
+            pe = fh.read(264)
+            if len(pe) < 264 or pe[:4] != b"PE\x00\x00":
+                return {"signer_status": "not_pe", "signer": None}
+            magic = struct.unpack_from("<H", pe, 24)[0]
+            # Data directories start at optional-header offset 96 (PE32)
+            # or 112 (PE32+); certificate table is directory index 4.
+            dir_base = 24 + (112 if magic == 0x20B else 96)
+            cert_offset, cert_size = struct.unpack_from(
+                "<II", pe, dir_base + 4 * 8)
+            if cert_offset and cert_size:
+                return {"signer_status": "signed_present", "signer": None,
+                        "certificate_table_bytes": cert_size,
+                        "chain_validated": False}
+            return {"signer_status": "unsigned", "signer": None,
+                    "chain_validated": False}
+    except (OSError, struct.error):
+        return {"signer_status": "unavailable", "signer": None}

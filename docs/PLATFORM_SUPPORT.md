@@ -29,3 +29,15 @@ Before a production rollout, record:
 Infrastructure metrics collection is opt-in. Its interval is clamped to 15 seconds–24 hours; disk paths are capped at eight and network interfaces at 64. Process command lines and packet payloads are not collected by this metrics collector. Do not enable continuous process telemetry without an explicit privacy and resource policy.
 
 This matrix is intentionally conservative. Update it only with reproducible CI or endpoint test evidence.
+
+## Capability matrix in code (#3)
+
+`vant.modules.telemetry.budget.capability_report()` is the machine-
+readable matrix (Windows vs Linux per capability, unsupported reported
+explicitly) and is embedded in infrastructure-metrics payloads.
+Resource budgets (`ResourceBudget`: events/bytes/cycle-seconds/interval/
+CPU/memory) are enforced cooperatively by the NDR and probe collectors;
+queue pressure above 80% throttles low-severity collection with counted
+drops. CI runs the full suite on ubuntu+windows x Python 3.10-3.12;
+that is runner evidence, not a substitute for real endpoint validation
+(service lifecycle, reboot/sleep, installer, kernel firewall).

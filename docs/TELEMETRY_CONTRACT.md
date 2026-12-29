@@ -51,3 +51,37 @@ Consumers must ignore unknown optional fields and branch on `schema_version`. Br
 ## Known gaps
 
 Tenant context, signed schema registry, formal JSON Schema publication, collector-level sequence numbers and end-to-end replay verification are not yet complete. Track these in the enterprise issues; do not treat this document as an OCSF certification.
+
+## Schema v1 validation and export (#5)
+
+`vant/modules/telemetry/schema.py` validates every native event before
+sending (required fields, severity, payload shape, schema version).
+Unknown fields are preserved under `extensions` and never break
+delivery. Each event carries `sequence`, `collected_at`, `agent_id`
+(when known) and a mandatory non-null `idempotency_key` (deterministic
+content hash when the producer did not supply one). Documented
+translations: `to_ocsf()` (class mapping dns=4003, network/tls=4001,
+process=1007, fim=1001, authentication=3002, infrastructure=5001),
+`to_ecs()`, and CEF/JSON gateway export via `export_events()`. These
+are mappings, not an OCSF certification. Tenant context is never
+declared by the agent; the server derives it from the enrolled token.
+
+## NDR/XDR/UEBA endpoint events (#18)
+
+Opt-in `collectors.ndr`: flow metadata from the OS connection table,
+DNS/TLS metadata only from administrator-allowlisted local JSON-lines
+log sources (payload/body/header fields stripped, domain allow/deny
+lists and optional registrable/hash redaction), and local UEBA signals
+(authentication failures, rare outbound ports, beacon periodicity, DNS
+volume). No packet payload is captured. Cycles are bounded by
+`ResourceBudget` (events/bytes/interval) and queue pressure drops
+low-severity events with a counter, never silently. Events travel the
+existing reliable-delivery/log ingest path with schema validation.
+
+## Probes and certificate expiry (#12)
+
+Opt-in `monitoring.probes`: allowlisted HTTP/TCP/DNS probes and TLS
+certificate-expiry checks (warn window configurable), target count and
+timeout bounded, no response body collected. Disabled, degraded, down,
+expiring and expired are distinct statuses. Infrastructure metrics
+payloads include the per-OS capability matrix.

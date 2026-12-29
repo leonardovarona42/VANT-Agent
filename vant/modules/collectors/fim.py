@@ -25,7 +25,7 @@ class FIMCollector(CollectorBase):
             self.interval = max(0.0, min(float(raw_interval), 86400.0))
         except (TypeError, ValueError):
             self.interval = 10.0
-        self.last_run = 0.0
+        self.last_run = None
 
     def _load_state(self) -> dict[str, dict[str, Any]]:
         try:
@@ -128,7 +128,7 @@ class FIMCollector(CollectorBase):
         if not policy.get("enabled", False):
             return []
         now_mono = time.monotonic()
-        if self.last_run and now_mono - self.last_run < self.interval:
+        if self.last_run is not None and now_mono - self.last_run < self.interval:
             return []
         self.last_run = now_mono
 

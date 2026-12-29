@@ -45,13 +45,13 @@ class ResourceBudget:
 @dataclass
 class BudgetTracker:
     budget: ResourceBudget = field(default_factory=ResourceBudget)
-    _last_run: float = 0.0
+    _last_run: float = None
     dropped_low_severity: int = 0
     cycles_throttled: int = 0
 
     def may_run(self, now=None):
         now = time.monotonic() if now is None else now
-        if self._last_run and now - self._last_run < self.budget.min_interval_seconds:
+        if self._last_run is not None and now - self._last_run < self.budget.min_interval_seconds:
             self.cycles_throttled += 1
             return False
         self._last_run = now

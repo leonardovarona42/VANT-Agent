@@ -58,7 +58,7 @@ class VulnscanCollector(CollectorBase):
         self.state_file = self.state_dir / "vulnscan_state.json"
         self.state = self._load_state()
         self.interval = max(60.0, float((agent_cfg or {}).get("interval_seconds", 300)))
-        self.last_run = 0.0
+        self.last_run = None
 
     def _load_state(self) -> dict[str, Any]:
         try:
@@ -157,7 +157,7 @@ class VulnscanCollector(CollectorBase):
         if not vuln_cfg.get("enabled", False):
             return []
         now = time.monotonic()
-        if now - self.last_run < self.interval:
+        if self.last_run is not None and now - self.last_run < self.interval:
             return []
         self.last_run = now
 

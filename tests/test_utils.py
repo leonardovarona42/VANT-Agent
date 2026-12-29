@@ -148,6 +148,8 @@ class TestGetMacAddress:
 
     def test_linux(self, mocker):
         mocker.patch("platform.system", return_value="Linux")
+        mocker.patch("vant.utils.os.listdir", return_value=["lo", "eth0"])
+        mocker.patch("vant.utils.os.path.isfile", return_value=True)
         mocker.patch("builtins.open", mocker.mock_open(read_data="aa:bb:cc:dd:ee:ff\n"))
         mac = get_mac_address()
         assert mac == "AA:BB:CC:DD:EE:FF"

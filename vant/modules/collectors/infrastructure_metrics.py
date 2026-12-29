@@ -8,6 +8,14 @@ import psutil
 from vant.modules.collectors.base import CollectorBase
 
 
+def _capabilities():
+    try:
+        from vant.modules.telemetry.budget import capability_report
+        return capability_report()["capabilities"]
+    except Exception:
+        return {}
+
+
 class InfrastructureMetricsCollector(CollectorBase):
     source_type = "infrastructure_metrics"
 
@@ -76,6 +84,7 @@ class InfrastructureMetricsCollector(CollectorBase):
                 "disks": disks,
                 "network_interfaces": interfaces,
                 "boot_time": datetime.fromtimestamp(psutil.boot_time(), timezone.utc).isoformat(),
+                "capabilities": _capabilities(),
             }
             return [{
                 "source_type": self.source_type,

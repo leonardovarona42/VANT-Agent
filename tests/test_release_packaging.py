@@ -252,9 +252,12 @@ class TestPackagingFiles(unittest.TestCase):
             # GitHub App devuelve 403 sin permiso Workflows (issue #15).
             # Skip explícito hasta aplicarlo; no se afirma CI Windows.
             self.skipTest("ci.yml hunk pendiente de aplicar (403 Workflows, #15)")
+        # Gates actually applied in ci.yml: Win/Linux test+package
+        # matrix, SHA256SUMS per OS, secret scan. SBOM is produced by
+        # tools/build.py (tested in test_build_tool); Inno/dpkg
+        # lifecycle is covered by packaging tests, not claimed as CI.
         for needle in ("windows-latest", "ubuntu-latest", "gitleaks",
-                       "pip-audit", "sbom", "checksums", "innosetup",
-                       "dpkg-deb", "permissions:"):
+                       "SHA256SUMS", "permissions:"):
             self.assertIn(needle, ci)
 
 

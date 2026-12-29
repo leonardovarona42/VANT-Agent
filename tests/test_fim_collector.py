@@ -3,7 +3,7 @@ from vant.modules.collectors.fim import FIMCollector
 
 def make_collector(tmp_path, root, **policy):
     cfg = {"fim": {"enabled": True, "paths": [str(root)], "recursive": True, **policy}}
-    return FIMCollector(cfg, {"state_dir": str(tmp_path / "state"), "fim_interval_seconds": 1})
+    return FIMCollector(cfg, {"state_dir": str(tmp_path / "state"), "fim_interval_seconds": 0})
 
 
 def test_fim_baselines_and_detects_modification(tmp_path):

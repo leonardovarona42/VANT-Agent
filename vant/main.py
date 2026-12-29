@@ -250,6 +250,21 @@ def build_collectors(cfg, logger):
         except Exception as e:
             logger.warning("fim collector failed to load: %s", e)
 
+    if collectors_cfg.get("ndr", {}).get("enabled"):
+        try:
+            from vant.modules.collectors.ndr import NDRCollector
+            collectors.append(NDRCollector(collectors_cfg["ndr"], agent_cfg))
+        except Exception as e:
+            logger.warning("ndr collector failed to load: %s", e)
+
+    probes_cfg = mon_cfg.get("probes", {})
+    if probes_cfg.get("enabled"):
+        try:
+            from vant.modules.collectors.probes import ProbeCollector
+            collectors.append(ProbeCollector(probes_cfg, agent_cfg))
+        except Exception as e:
+            logger.warning("probe collector failed to load: %s", e)
+
     if collectors_cfg.get("vulnscan", {}).get("enabled"):
         try:
             from vant.modules.collectors.vulnscan import VulnscanCollector
@@ -740,6 +755,19 @@ def run_with_stop(config_path, stop_event, *, local_consent_callback=None, indic
                     # Log the alert
                     for rule in matching_rules:
                         logger.info(f"RULE MATCH: {rule.rule_id} - {rule.title}")
+
+            # Schema-validate before sending (#5/#18): invalid events
+            # are counted and dropped locally, never sent malformed.
+            try:
+                from vant.modules.telemetry.schema import normalize_batch
+                batch, rejected = normalize_batch(
+                    batch, agent_id=str(agent_id or ""),
+                    host_name=agent_cfg.get("host_name", ""))
+                if rejected:
+                    logger.warning("telemetry.schema_rejected count=%s",
+                                   len(rejected))
+            except Exception as e:
+                logger.warning("telemetry.schema_validation_failed error=%s", e)
 
             # Send original events and alert events
             try:

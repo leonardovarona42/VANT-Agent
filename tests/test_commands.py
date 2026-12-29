@@ -163,7 +163,7 @@ class TestStatusMapping:
         url, payload = post.call_args[0]
         assert url.endswith("/inventory/api/commands/pull/")
         assert payload == {"agent_id": "agent-1"}
-        assert client._headers()["X-Tenant-ID"] == "tenant-1"
+        assert "X-Tenant-ID" not in client._headers()  # tenant derived server-side from token (#17)
 
     def test_send_command_result_maps_status(self, mocker):
         client = VantClient(make_config())
@@ -601,9 +601,7 @@ class TestPoller:
 
     @pytest.mark.parametrize("mutate", [
         lambda c: c["server"].update(auth_token=""),
-        lambda c: (c["commands"].update(tenant_id=""),
-                   c["agent"].update(tenant_id=""),
-                   c["server"].update(tenant_id="")),
+        lambda c: c.update(_tenant_id=""),
     ])
     def test_fail_closed_without_token_or_tenant(self, tmp_path, mutate):
         cfg = make_config()

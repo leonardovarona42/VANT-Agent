@@ -20,7 +20,11 @@ class FIMCollector(CollectorBase):
         self.state_dir = Path(configured).expanduser() if configured else Path.home() / ".vant" / "state"
         self.state_file = self.state_dir / "fim_state.json"
         self.state = self._load_state()
-        self.interval = max(1.0, float(self.agent_cfg.get("fim_interval_seconds", 10)))
+        raw_interval = self.agent_cfg.get("fim_interval_seconds", 10)
+        try:
+            self.interval = max(0.0, min(float(raw_interval), 86400.0))
+        except (TypeError, ValueError):
+            self.interval = 10.0
         self.last_run = 0.0
 
     def _load_state(self) -> dict[str, dict[str, Any]]:
@@ -149,6 +153,13 @@ class FIMCollector(CollectorBase):
                 break
             try:
                 stat = path.stat()
+                previous_entry = self.state.get(key) or {}
+                if (previous_entry.get("hash")
+                        and previous_entry.get("size") == stat.st_size
+                        and previous_entry.get("mtime_ns") == stat.st_mtime_ns):
+                    # Incremental (#4): unchanged metadata -> no re-hash.
+                    seen.add(key)
+                    continue
                 digest = self._hash_file(path, max_size)
                 if not digest:
                     continue
@@ -168,7 +179,7 @@ class FIMCollector(CollectorBase):
                          "previous_hash": previous.get("hash"), "change_type": "modified"},
                         "high", observed,
                     ))
-                self.state[key] = {"hash": digest, "size": stat.st_size, "last_checked": observed}
+                self.state[key] = {"hash": digest, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "last_checked": observed}
             except OSError:
                 continue
 

@@ -24,7 +24,9 @@ def _manifest(version="2.0.0", key="k"):
     return m
 
 def test_update_verify_and_rejections():
-    assert verify_update_manifest(_manifest(), current_version="1.1.0", hmac_key="k")
+    # Legacy HMAC is forbidden (#8): Ed25519 only, fail-closed.
+    with pytest.raises(ValueError, match="HMAC"):
+        verify_update_manifest(_manifest(), current_version="1.1.0", hmac_key="k")
     with pytest.raises(ValueError): verify_update_manifest({"version":"2.0.0"}, current_version="1.0", hmac_key="k")
     bad=_manifest(); bad["sha256"]="cd"*32
     with pytest.raises(ValueError): verify_update_manifest(bad, current_version="1.0", hmac_key="k")

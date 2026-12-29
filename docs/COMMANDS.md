@@ -200,3 +200,15 @@ confirm only those handles disappear, reboot/reload and confirm
 reconciliation re-applies within TTL and removes after expiry. The
 Windows netsh path likewise needs a real Windows host check (rule
 names, localized `show` output, duplicate behavior).
+
+## EDR response actions (#6)
+
+Governed types `query_process` (read-only), `collect_evidence`
+(hash-only manifest for allowlisted roots), `quarantine_file` and
+`release_quarantine` (rollback). Quarantine is dry-run by default; real
+moves additionally require `commands.edr.allow_real_quarantine: true`,
+paths under `commands.edr.allow_roots`, and a signed approval like every
+destructive type. Files move to `commands.edr.quarantine_dir` with a
+hash manifest; release refuses to overwrite and verifies the hash.
+No process-kill or shell action exists; network containment remains
+the firewall adapter, still dry-run until staging/live decision.

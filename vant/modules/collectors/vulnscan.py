@@ -22,12 +22,30 @@ from vant.modules.collectors.base import CollectorBase
 _VERSION_PARTS = re.compile(r"\d+|[A-Za-z]+")
 
 
+_PRERELEASE = {"dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2, "rc": 3, "pre": 3, "preview": 3}
+
 def _version_key(value: str) -> tuple:
-    """Comparable tokenized version; numeric segments compare numerically."""
-    return tuple(
-        (1, int(part)) if part.isdigit() else (0, part.lower())
-        for part in _VERSION_PARTS.findall(str(value))
-    )
+    """Comparable tokenized version; numeric segments compare numerically.
+
+    Prerelease suffixes sort before the release: 2.0rc1 < 2.0 < 2.0.1.
+    A release marker (9, "") is appended when no prerelease tag exists so
+    tuple-length comparison never makes a prerelease look newer.
+    """
+    parts = _VERSION_PARTS.findall(str(value))
+    key = []
+    prerelease = False
+    for part in parts:
+        low = part.lower()
+        if part.isdigit():
+            key.append((1, int(part), ""))
+        elif low in _PRERELEASE:
+            prerelease = True
+            key.append((0, _PRERELEASE[low], low))
+        else:
+            key.append((2, 0, low))
+    if not prerelease:
+        key.append((9, 0, ""))
+    return tuple(key)
 
 
 class VulnscanCollector(CollectorBase):

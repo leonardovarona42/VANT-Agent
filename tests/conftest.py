@@ -124,3 +124,17 @@ def pytest_runtest_logreport(report):
         except Exception:
             pass
         os.write(1, f"::error title=pytest failure::{report.nodeid} :: {detail}\n".encode())
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    import os
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    for report in terminalreporter.stats.get("failed", []):
+        detail = ""
+        try:
+            detail = str(report.longrepr).splitlines()[-1][:300]
+        except Exception:
+            pass
+        terminalreporter.write_line(
+            f"::error title=pytest failure::{report.nodeid} :: {detail}")

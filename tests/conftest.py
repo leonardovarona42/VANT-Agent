@@ -123,4 +123,4 @@ def pytest_runtest_logreport(report):
             detail = str(report.longrepr).splitlines()[-1][:300]
         except Exception:
             pass
-        print(f"::error title=pytest failure::{report.nodeid} :: {detail}")
+        os.write(1, f"::error title=pytest failure::{report.nodeid} :: {detail}\n".encode())
